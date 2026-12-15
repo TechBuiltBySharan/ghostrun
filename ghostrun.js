@@ -5357,8 +5357,7 @@ async function runFlow(id, vars) {
     console.log(import_chalk.default.bold("\n  Running: ") + import_chalk.default.white(flow.name) + (visible ? import_chalk.default.yellow(" [visible]") : "") + (ciMode ? import_chalk.default.cyan(" [ci]") : "") + (baseline ? import_chalk.default.magenta(" [baseline]") : "") + (video ? import_chalk.default.magenta(" [video]") : "") + (trace ? import_chalk.default.blue(" [trace]") : "") + "\n");
   }
   const result = await executeFlow(id, vars, { visible, jsonOutput, ci: ciMode, allowAiSummary, video, trace, baseline, visualThreshold });
-  if (!result?.passed) process.exit(1);
-  return result?.runId || null;
+  return { passed: result.passed, runId: result.runId };
 }
 async function runFixFlow(id) {
   printLogo();
@@ -10912,7 +10911,7 @@ async function runInteractive(initialState) {
       });
       if (isCancel(flowChoice)) continue;
       console.log();
-      await runFlow(flowChoice);
+      if (!(await runFlow(flowChoice)).passed) process.exit(1);
       console.log();
       await _pause();
     } else if (action === "author") {
@@ -11964,18 +11963,18 @@ async function runDoctor() {
   check("Ollama running", !!ollamaModel, ollamaModel ? `model: ${ollamaModel}` : "not reachable (optional)");
   console.log();
 }
-async function writeJUnitReport(flowName, runId, steps, totalDurationMs) {
-  const reportsDir = path4.join(PROJECT_GHOSTRUN_PATH, "reports");
-  if (!fs4.existsSync(reportsDir)) fs4.mkdirSync(reportsDir, { recursive: true });
-  const outPath = path4.join(reportsDir, `junit-${runId}.xml`);
+async function writeJUnitReport(flowName, runId, steps, totalDurationMs, outputPath) {
+  const outPath = outputPath ? path4.resolve(outputPath) : path4.join(PROJECT_GHOSTRUN_PATH, "reports", `junit-${runId}.xml`);
+  fs4.mkdirSync(path4.dirname(outPath), { recursive: true });
   const failures = steps.filter((s) => s.status === "failed").length;
   const durationSec = (totalDurationMs / 1e3).toFixed(3);
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const testcases = steps.map((s) => {
     const dur = ((s.duration || 0) / 1e3).toFixed(3);
     const nameAttr = esc(s.name || `Step ${s.status}`);
-    const failureEl = s.status === "failed" && s.errorMessage ? `
-      <failure message="${esc(s.errorMessage)}">${esc(s.errorMessage)}</failure>` : "";
+    const message = esc(s.errorMessage || "Step failed");
+    const failureEl = s.status === "failed" ? `
+      <failure message="${message}">${message}</failure>` : "";
     return `    <testcase name="${nameAttr}" classname="${esc(flowName)}" time="${dur}">${failureEl}
     </testcase>`;
   }).join("\n");
@@ -12964,7 +12963,8 @@ async function main() {
       })();
       const reporterIdx = args.indexOf("--reporter");
       const reporterFmt = reporterIdx >= 0 ? args[reporterIdx + 1] || "" : null;
-      const savedRunId = await runFlow(args[1], globalVars);
+      const { passed, runId: savedRunId } = await runFlow(args[1], globalVars);
+      if (!passed) process.exitCode = 1;
       if (reportFmt && savedRunId) {
         const outFile = reportOut || `ghostrun-report-${savedRunId.slice(0, 8)}.html`;
         await generateRunReport(savedRunId, outFile);
@@ -12979,7 +12979,8 @@ async function main() {
           flowNameForReport,
           savedRunId,
           runSteps.map((s) => ({ name: s.name, status: s.status, duration: s.duration, errorMessage: s.errorMessage })),
-          totalMs
+          totalMs,
+          reportFmt ? null : reportOut
         );
         info("JUnit report: " + import_chalk.default.cyan(junitPath));
       }

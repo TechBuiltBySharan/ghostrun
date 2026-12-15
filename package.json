@@ -73,7 +73,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.112.4",
     "@clack/prompts": "^1.7.0",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^9.6.0",
     "chalk": "^4.1.2",
     "keytar": "^7.9.0",
