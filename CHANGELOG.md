@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2.0.0-alpha.17] — 2026-12-15
+
+### Fixed
+
+- Failed CLI flows now write JUnit reports before exiting non-zero. Both passing and failing flows honor an explicit JUnit output path.
+- Browser E2E tests use a local fixture instead of relying on third-party websites in CI.
+
+### Changed
+
+- Updated the MCP SDK and patched runtime dependencies.
+
 ## [2.0.0-alpha.16] — 2026-07-22
 
 ### Added
