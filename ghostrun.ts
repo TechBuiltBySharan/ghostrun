@@ -3946,7 +3946,7 @@ Return ONLY the selector string, nothing else. Example formats:
   return null;
 }
 
-async function runFlow(id: string, vars?: Record<string, string>): Promise<string | null> {
+async function runFlow(id: string, vars?: Record<string, string>): Promise<{ passed: boolean; runId: string }> {
   const visible = process.argv.includes('--visible');
   const ciMode = process.argv.includes('--ci');
   const outputIdx = process.argv.indexOf('--output');
@@ -3971,8 +3971,7 @@ async function runFlow(id: string, vars?: Record<string, string>): Promise<strin
       + (trace ? chalk.blue(' [trace]') : '') + '\n');
   }
   const result = await executeFlow(id, vars, { visible, jsonOutput, ci: ciMode, allowAiSummary, video, trace, baseline, visualThreshold });
-  if (!result?.passed) process.exit(1);
-  return result?.runId || null;
+  return { passed: result.passed, runId: result.runId };
 }
 
 // ============================================
@@ -9986,7 +9985,7 @@ async function runInteractive(initialState?: HomeState) {
       if (isCancel(flowChoice)) continue;
 
       console.log();
-      await runFlow(flowChoice as string);
+      if (!(await runFlow(flowChoice as string)).passed) process.exit(1);
       console.log();
       await _pause();
     }
@@ -11098,12 +11097,13 @@ async function writeJUnitReport(
   flowName: string,
   runId: string,
   steps: Array<{ name: string; status: string; duration: number | null; errorMessage?: string | null }>,
-  totalDurationMs: number
+  totalDurationMs: number,
+  outputPath?: string | null
 ): Promise<string> {
-  const reportsDir = path.join(PROJECT_GHOSTRUN_PATH, 'reports');
-  if (!fs.existsSync(reportsDir)) fs.mkdirSync(reportsDir, { recursive: true });
-
-  const outPath = path.join(reportsDir, `junit-${runId}.xml`);
+  const outPath = outputPath
+    ? path.resolve(outputPath)
+    : path.join(PROJECT_GHOSTRUN_PATH, 'reports', `junit-${runId}.xml`);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
   const failures = steps.filter(s => s.status === 'failed').length;
   const durationSec = (totalDurationMs / 1000).toFixed(3);
@@ -11112,8 +11112,9 @@ async function writeJUnitReport(
   const testcases = steps.map(s => {
     const dur = ((s.duration || 0) / 1000).toFixed(3);
     const nameAttr = esc(s.name || `Step ${s.status}`);
-    const failureEl = s.status === 'failed' && s.errorMessage
-      ? `\n      <failure message="${esc(s.errorMessage)}">${esc(s.errorMessage)}</failure>`
+    const message = esc(s.errorMessage || 'Step failed');
+    const failureEl = s.status === 'failed'
+      ? `\n      <failure message="${message}">${message}</failure>`
       : '';
     return `    <testcase name="${nameAttr}" classname="${esc(flowName)}" time="${dur}">${failureEl}\n    </testcase>`;
   }).join('\n');
@@ -12068,7 +12069,8 @@ async function main() {
       const reportOut = (() => { const i = args.indexOf('--output'); return i >= 0 && args[i+1] && !args[i+1].startsWith('--') && args[i+1] !== 'json' ? args[i+1] : null; })();
       const reporterIdx = args.indexOf('--reporter');
       const reporterFmt = reporterIdx >= 0 ? (args[reporterIdx + 1] || '') : null;
-      const savedRunId = await runFlow(args[1], globalVars);
+      const { passed, runId: savedRunId } = await runFlow(args[1], globalVars);
+      if (!passed) process.exitCode = 1;
       if (reportFmt && savedRunId) {
         const outFile = reportOut || `ghostrun-report-${savedRunId.slice(0,8)}.html`;
         await generateRunReport(savedRunId, outFile);
@@ -12083,7 +12085,8 @@ async function main() {
           flowNameForReport,
           savedRunId,
           runSteps.map(s => ({ name: s.name, status: s.status, duration: s.duration, errorMessage: s.errorMessage })),
-          totalMs
+          totalMs,
+          reportFmt ? null : reportOut
         );
         info('JUnit report: ' + chalk.cyan(junitPath));
       }
