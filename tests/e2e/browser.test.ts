@@ -1,20 +1,7 @@
-/**
- * Browser E2E Tests for GhostRun
- *
- * Covers:
- *  1. Connectivity smoke tests against stable public websites (fetch-level)
- *  2. Programmatic flow creation + execution via DatabaseManager + ghostrun CLI
- *  3. --ci flag behaviour (no implicit AI healing / auto-apply)
- *  4. Page-structure assertions that are resilient to minor UI changes
- *
- * Test site criteria:
- *  - Publicly accessible without authentication
- *  - Stable and well-maintained
- *  - Robots.txt permits crawlers
- */
+/** Browser and API E2E tests against an isolated loopback HTTP fixture. */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync, type ChildProcess } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -73,161 +60,79 @@ function ghostrun(args: string, env?: Record<string, string>): { stdout: string;
   };
 }
 
-afterAll(() => {
+// Run the server in a separate process: the CLI tests use spawnSync, so
+// serving requests from the Vitest event loop would deadlock while the CLI runs.
+const FIXTURE_SERVER = `
+  const { createServer } = require('node:http');
+  const server = createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: '/' }).end();
+    } else if (req.url === '/robots.txt') {
+      res.writeHead(200, { 'content-type': 'text/plain' }).end('User-agent: *\\nDisallow: /private\\n');
+    } else if (req.url === '/posts/1') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: 1, title: 'Fixture post' }));
+    } else if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><html lang="en"><title>GhostRun E2E Fixture</title><body><main><h1>Fixture home</h1></main></body></html>');
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+`;
+
+let fixture: ChildProcess | undefined;
+let fixtureOrigin: string;
+
+beforeAll(async () => {
+  const child = spawn(process.execPath, ['-e', FIXTURE_SERVER], { stdio: ['ignore', 'pipe', 'inherit'] });
+  fixture = child;
+  const port = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error('Fixture did not start listening'));
+    }, 5000);
+    child.once('error', (err) => { clearTimeout(timer); reject(err); });
+    child.once('exit', (code) => { clearTimeout(timer); reject(new Error('Fixture exited: ' + code)); });
+    let stdout = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString();
+      if (!stdout.includes('\n')) return;
+      clearTimeout(timer);
+      const value = stdout.split('\n')[0].trim();
+      if (!/^\d+$/.test(value)) reject(new Error('Fixture did not return a port'));
+      else resolve(value);
+    });
+  });
+  fixtureOrigin = 'http://127.0.0.1:' + port;
+});
+
+afterAll(async () => {
+  const child = fixture;
+  if (child && child.exitCode === null && child.signalCode === null && child.pid) {
+    await new Promise<void>((resolve) => {
+      child.once('exit', () => resolve());
+      if (!child.kill()) resolve();
+    });
+  }
   fs.rmSync(E2E_WORKSPACE, { recursive: true, force: true });
 });
 
-// ---------------------------------------------------------------------------
-// Test URLs — chosen for stability and bot-permissive robots.txt
-// ---------------------------------------------------------------------------
-
-const TEST_SITES = {
-  wikipedia:  { url: 'https://www.wikipedia.org',       name: 'Wikipedia' },
-  hackernews: { url: 'https://news.ycombinator.com',    name: 'Hacker News' },
-  mdn:        { url: 'https://developer.mozilla.org',   name: 'MDN Web Docs' },
-  // example.com is an IANA-maintained page guaranteed to be stable forever
-  example:    { url: 'https://example.com',             name: 'Example Domain' },
-};
-
-/** Browser-like UA — some sites block generic bot strings in CI datacenters. */
-const EXTERNAL_UA =
-  'Mozilla/5.0 (compatible; GhostRun/2.0; +https://github.com/TechBuiltBySharan/ghostrun)';
-
-async function fetchExternal(url: string): Promise<{ status: number; body: string }> {
-  const res = await fetch(url, { headers: { 'User-Agent': EXTERNAL_UA } });
-  return { status: res.status, body: await res.text() };
-}
-
-/** HN returns a bare "Sorry." page for many datacenter IPs (GitHub Actions). */
-function isHnBlocked(body: string): boolean {
-  return body.trim() === 'Sorry.' || (!body.includes('item?id=') && !body.includes('athing'));
-}
-
-async function fetchHn(): Promise<{ status: number; body: string; blocked: boolean }> {
-  const result = await fetchExternal(TEST_SITES.hackernews.url);
-  return { ...result, blocked: isHnBlocked(result.body) };
-}
-
-// ---------------------------------------------------------------------------
-// 1. Connectivity — plain HTTP fetch (no browser needed)
-// ---------------------------------------------------------------------------
-
-describe('Connectivity smoke tests', () => {
-  it('Wikipedia homepage returns 200 and contains "Wikipedia"', async () => {
-    const res = await fetch(TEST_SITES.wikipedia.url, {
-      headers: { 'User-Agent': 'GhostRun-Test/1.0' },
-    });
+describe('Loopback HTTP fixture', () => {
+  it('serves HTML and follows a same-origin redirect', async () => {
+    const res = await fetch(fixtureOrigin + '/redirect');
     expect(res.status).toBe(200);
-    const body = await res.text();
-    expect(body).toContain('Wikipedia');
+    expect(res.redirected).toBe(true);
+    expect(await res.text()).toContain('<h1>Fixture home</h1>');
   });
 
-  it('Hacker News returns 200 with story links', async () => {
-    const { status, body, blocked } = await fetchHn();
-    expect(status).toBe(200);
-    if (blocked) return; // datacenter IP block — skip structure check
-    expect(body).toContain('athing');
-  });
-
-  it('MDN Web Docs returns 200 with substantial content', async () => {
-    const res = await fetch(TEST_SITES.mdn.url, {
-      headers: { 'User-Agent': 'GhostRun-Test/1.0' },
-    });
+  it('serves crawler instructions with the expected policy', async () => {
+    const res = await fetch(fixtureOrigin + '/robots.txt');
     expect(res.status).toBe(200);
-    const body = await res.text();
-    expect(body.length).toBeGreaterThan(1000);
-    expect(body).toContain('Web Docs');
-  });
-
-  it('example.com is reachable and stable', async () => {
-    const res = await fetch(TEST_SITES.example.url);
-    expect(res.status).toBe(200);
-    const body = await res.text();
-    expect(body).toContain('Example Domain');
-  });
-
-  it('follows redirects gracefully (wikipedia.org -> www.wikipedia.org)', async () => {
-    const res = await fetch('https://wikipedia.org', { redirect: 'follow' });
-    expect([200, 301, 302]).toContain(res.status);
-  });
-
-  it('response URL uses HTTPS', async () => {
-    const res = await fetch(TEST_SITES.wikipedia.url);
-    expect(res.url).toMatch(/^https:\/\//);
+    expect(await res.text()).toContain('Disallow: /private');
   });
 });
-
-// ---------------------------------------------------------------------------
-// 2. Page structure — resilient assertions against public pages
-// ---------------------------------------------------------------------------
-
-describe('Page structure assertions', () => {
-  it('Wikipedia homepage has a search form', async () => {
-    const res = await fetch(TEST_SITES.wikipedia.url, {
-      headers: { 'User-Agent': 'GhostRun-Test/1.0' },
-    });
-    const body = await res.text();
-    // Search input or form element with search attribute
-    expect(body).toMatch(/<input[^>]*search|<form[^>]*search/i);
-  });
-
-  it('Hacker News homepage has item IDs in links', async () => {
-    const { body, blocked } = await fetchHn();
-    if (blocked) return; // HN blocks GitHub Actions IPs with "Sorry."
-    expect(body).toContain('item?id=');
-  });
-
-  it('MDN homepage has navigation landmarks', async () => {
-    const res = await fetch(TEST_SITES.mdn.url, {
-      headers: { 'User-Agent': 'GhostRun-Test/1.0' },
-    });
-    const body = await res.text();
-    expect(body).toMatch(/<nav[\s>]/i);
-  });
-
-  it('Wikipedia has interactive elements (links + forms or buttons)', async () => {
-    const res = await fetch(TEST_SITES.wikipedia.url, {
-      headers: { 'User-Agent': 'GhostRun-Test/1.0' },
-    });
-    const body = await res.text();
-    expect(body).toContain('<a ');
-    expect(body.includes('<form') || body.includes('<button')).toBe(true);
-  });
-
-  it('Wikipedia search leads to results page', async () => {
-    // Keeps network-level validation that the search endpoint is functional
-    const searchUrl =
-      'https://en.wikipedia.org/w/index.php?search=openai&title=Special%3ASearch&go=Go';
-    const res = await fetch(searchUrl, {
-      headers: { 'User-Agent': 'GhostRun-Test/1.0' },
-    });
-    expect(res.status).toBe(200);
-    const body = await res.text();
-    expect(body).toMatch(/search|openai/i);
-  });
-
-  it('robots.txt for Wikipedia permits access', async () => {
-    const res = await fetch('https://www.wikipedia.org/robots.txt');
-    expect(res.status).toBe(200);
-    // Should exist and be non-empty
-    const body = await res.text();
-    expect(body.length).toBeGreaterThan(0);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 3. Programmatic flow creation + execution via DatabaseManager
-//
-//    Creates a minimal navigate + assert:title flow in the GhostRun database,
-//    runs it with `ghostrun.js run <id>` in headless mode, and verifies the
-//    run record is marked "passed" in the database.
-// ---------------------------------------------------------------------------
 
 describe('Programmatic flow: API-only http:request + assert:response', () => {
-  // Use JSONPlaceholder — stable public API designed for testing, no browser needed.
-  // An API-only flow avoids the Playwright browser dependency in the unit test suite.
-  const API_URL = 'https://jsonplaceholder.typicode.com/posts/1';
-
   let flowId: string;
   let db: TestDatabaseManager;
 
@@ -243,7 +148,7 @@ describe('Programmatic flow: API-only http:request + assert:response', () => {
           label: 'GET /posts/1',
           action: 'http:request',
           method: 'GET',
-          url: API_URL,
+          url: fixtureOrigin + '/posts/1',
         },
         {
           id: 'n2',
@@ -289,13 +194,9 @@ describe('Programmatic flow: API-only http:request + assert:response', () => {
       // Run via CLI subprocess — tests the full stack without a browser.
       const result = ghostrun(`run ${flowId}`);
 
-      // The CLI should exit 0 on success (or 1 on flow failure, still produces a run)
-      // We check the run was recorded rather than the exit code, since JSONPlaceholder
-      // availability is not guaranteed in every CI environment.
+      expect(result.status, result.stdout + result.stderr).toBe(0);
       const runs = db.listRuns(flowId, 5);
-      expect(runs.length).toBeGreaterThan(0);
-      // The run record should have a status set (passed or failed)
-      expect(['passed', 'failed']).toContain(runs[0].status);
+      expect(runs[0]?.status).toBe('passed');
       // The output should mention the flow name
       expect(result.stdout + result.stderr).toMatch(/E2E Test|http:request|posts/i);
     },
@@ -318,7 +219,6 @@ describe('--ci flag behaviour', () => {
 
   // A flow that will always fail: click a selector that does not exist
   const BROKEN_SELECTOR = '#ghostrun-nonexistent-element-xyzzy';
-  const TARGET_URL = 'https://example.com';
 
   beforeAll(async () => {
     db = await createTestDatabase();
@@ -328,11 +228,11 @@ describe('--ci flag behaviour', () => {
         {
           id: 'n1',
           type: 'action',
-          label: 'Navigate to example.com',
+          label: 'Navigate to the local fixture',
           position: { x: 0, y: 0 },
-          data: { action: 'navigate', url: TARGET_URL },
+          data: { action: 'navigate', url: fixtureOrigin },
           action: 'navigate',
-          url:    TARGET_URL,
+          url:    fixtureOrigin,
         },
         {
           id: 'n2',
@@ -345,7 +245,7 @@ describe('--ci flag behaviour', () => {
         },
       ],
       edges: [{ from: 'n1', to: 'n2' }],
-      appUrl: TARGET_URL,
+      appUrl: fixtureOrigin,
     };
 
     const flow = db.createFlow({
