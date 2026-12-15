@@ -227,11 +227,17 @@ describe('Programmatic flow: API-only http:request + assert:response', () => {
   }, 60_000);
 
   it('keeps the default report path when no output file is requested', () => {
+    const reportsDir = path.join(E2E_GHOSTRUN, 'reports');
+    const before = new Set(fs.existsSync(reportsDir) ? fs.readdirSync(reportsDir) : []);
     const result = ghostrun(`run ${flowId} --ci --reporter junit`);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    const run = db.listRuns(flowId, 1)[0];
-    expect(run?.status).toBe('passed');
-    expect(fs.existsSync(path.join(E2E_GHOSTRUN, 'reports', `junit-${run.id}.xml`))).toBe(true);
+    // Run timestamps can tie in SQLite; compare files rather than guessing the newest run.
+    const created = fs.readdirSync(reportsDir)
+      .filter(name => !before.has(name) && /^junit-.*\.xml$/.test(name));
+    expect(created).toHaveLength(1);
+    const xml = fs.readFileSync(path.join(reportsDir, created[0]), 'utf8');
+    expect(xml).toContain('failures="0"');
+    expect(xml).toContain('Assert status 200');
   }, 60_000);
 });
 
