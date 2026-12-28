@@ -631,7 +631,7 @@ server.setRequestHandler(import_types.CallToolRequestSchema, async (request) => 
       }
       case "run_suite": {
         const { suiteName, profile } = toolArgs;
-        const args = ["suite:run", suiteName, "--output", "json"];
+        const args = ["suite:run", suiteName, "--ci", "--no-ai", "--output", "json"];
         if (profile) args.push("--profile", profile);
         try {
           const result = await runCliJson(args);

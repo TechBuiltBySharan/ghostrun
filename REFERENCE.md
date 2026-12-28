@@ -153,7 +153,8 @@ Flags are passed after the command and flow ID/name.
 
 | Flag | Applies To | Description | Example |
 |------|-----------|-------------|---------|
-| `--ci` | `run`, `suite:run` | CI-safe mode: disables implicit AI healing; flow fails fast on first broken selector | `ghostrun run login-flow --ci` |
+| `--ci` | `run`, `suite:run` | CI-safe mode: forbids automatic repair application; honors `policies.allowAiInCi` | `ghostrun run login-flow --ci` |
+| `--no-ai` | `run`, `suite:run` | Disable model calls for execution, failure summaries and repair suggestions (combine with `--ci` for immutable tests) | `ghostrun suite:run smoke --ci --no-ai` |
 | `--visible` | `run` | Run the browser in visible (non-headless) mode for debugging | `ghostrun run login-flow --visible` |
 | `--output json` | `run`, `monitor`, `scrape` | Output results as JSON (suppresses human-readable output) | `ghostrun run login-flow --output json` |
 | `--reporter junit` | `run`, `suite:run` | Write a JUnit XML report to `.ghostrun/reports/junit-<run-id>.xml` after the run | `ghostrun run login-flow --reporter junit` |
@@ -630,7 +631,7 @@ See `templates/ghostrun-profile-staging-minimal.json` (creds only), `templates/g
 
 ## JUnit XML Output Format
 
-When `--reporter junit` is passed, GhostRun writes a JUnit-compatible XML file to `.ghostrun/reports/junit-<run-id>.xml`. CI systems (GitHub Actions, GitLab CI, Jenkins, CircleCI) parse this natively.
+When `--reporter junit` is passed, GhostRun writes a JUnit-compatible XML file to `.ghostrun/reports/junit-<run-id>.xml`. CI systems (GitHub Actions, GitLab CI, Jenkins, CircleCI) parse this natively. Suite runs produce a consolidated `junit-suite-<id>.xml` with one testcase per flow, including a failed validation testcase for missing or empty suites. Use `--output <file>` to specify an XML path or `--output json` for a structured suite result containing `success`, counts, individual run IDs, and the JUnit path if requested. A missing, empty, or failed suite exits nonzero.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>

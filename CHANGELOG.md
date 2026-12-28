@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2.0.0-alpha.18] — 2026-12-28
+
+### Fixed
+
+- Missing or empty suites and flows without executable actions fail closed instead of reporting a passing gate.
+- Serial and parallel suites pass CI policy through to individual runs. CI prevents automatic repair application; `--no-ai` prevents model calls.
+- Suite executions return structured JSON and a consolidated JUnit report with one testcase per flow. Invalid suite setup yields an explicit failed testcase.
+- The MCP suite runner executes in CI/no-AI mode and returns the actual suite result.
+
 ## [2.0.0-alpha.17] — 2026-12-15
 
 ### Fixed
