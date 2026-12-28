@@ -415,7 +415,7 @@ List all test suites stored in `.ghostrun/suites/` in the current working direct
 
 ### 13. `run_suite`
 
-Run a named test suite, optionally with a named profile. Returns per-flow pass/fail status and aggregate counts.
+Run a named test suite, optionally with a named profile. Returns per-flow pass/fail status and aggregate counts. The MCP suite runner uses `--ci --no-ai` so tests are not silently repaired and no model calls occur; missing or empty suites have `success: false`.
 
 **Inputs:**
 - `suiteName` **required** — suite filename without the `.json` extension

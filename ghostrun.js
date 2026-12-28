@@ -4304,29 +4304,27 @@ async function executeFlow(flowId, vars, opts) {
     if (!opts?.jsonOutput && !opts?.quiet) process.stdout.write(s + "\n");
   };
   const projectConfig = readConfig();
+  const noAi = process.argv.includes("--no-ai");
+  const aiCiPolicy = projectConfig.policies?.allowAiInCi || "summary-only";
+  const allowAiSummary = !noAi && opts?.allowAiSummary !== false && (!opts?.ci || aiCiPolicy !== "off");
+  const allowAiRepair = !noAi && (!opts?.ci || aiCiPolicy === "on");
   const baselineMode = opts?.baseline ?? process.argv.includes("--baseline");
   const visualThreshold = opts?.visualThreshold ?? (() => {
     const raw = parseFlagValue(process.argv, "--baseline-threshold");
     return raw ? parseFloat(raw) : projectConfig.policies?.visualDiffThresholdPercent ?? 5;
   })();
   const flow = db.findFlowByPartialId(flowId) || db.findFlowByName(flowId);
-  if (!flow) {
-    errorMsg("Flow not found: " + flowId);
-    process.exit(1);
-  }
+  if (!flow) return { passed: false, runId: "", duration: 0, extractedData: {}, error: "Flow not found: " + flowId };
   let graph;
   try {
     graph = JSON.parse(flow.graph);
   } catch {
-    errorMsg("Invalid graph");
-    process.exit(1);
-    return { passed: false, runId: "", duration: 0, extractedData: {} };
+    return { passed: false, runId: "", duration: 0, extractedData: {}, error: "Invalid graph" };
   }
-  if (!graph.nodes?.length) {
-    warn("Empty flow.");
-    return { passed: false, runId: "", duration: 0, extractedData: {} };
+  if (!Array.isArray(graph.nodes) || !graph.nodes.some((n) => n.type === "action" && typeof n.action === "string" && n.action.length > 0)) {
+    return { passed: false, runId: "", duration: 0, extractedData: {}, error: "Flow has no executable actions" };
   }
-  if (!opts?.jsonOutput && vars && Object.keys(vars).length > 0) {
+  if (!opts?.jsonOutput && !opts?.quiet && vars && Object.keys(vars).length > 0) {
     console.log(import_chalk.default.gray("  Variables: " + Object.entries(vars).map(([k, v]) => `${k}=${v}`).join(", ")));
   }
   const run = db.createRun(flow.id);
@@ -4358,7 +4356,7 @@ async function executeFlow(flowId, vars, opts) {
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      errorMsg(msg);
+      if (!opts?.quiet) errorMsg(msg);
       db.updateRun(run.id, { status: "failed", completedAt: /* @__PURE__ */ new Date(), duration: Date.now() - runStart, errorMessage: msg });
       return { passed: false, runId: run.id, duration: Date.now() - runStart, extractedData: {}, error: msg };
     }
@@ -4424,7 +4422,7 @@ async function executeFlow(flowId, vars, opts) {
         extractedData: {},
         scrapeDiagnostics
       }));
-    } else {
+    } else if (!opts?.quiet) {
       errorMsg(errorMessage);
     }
     return { passed: false, runId: run.id, duration, extractedData: {}, error: errorMessage, scrapeDiagnostics };
@@ -4476,7 +4474,7 @@ async function executeFlow(flowId, vars, opts) {
         const count = await loadSession(browserCtx, profileSessionLoadName);
         if (!opts?.quiet) info(`Session: ${import_chalk.default.cyan(profileSessionLoadName)} loaded (${count} cookies)`);
       } catch (e) {
-        warn(String(e));
+        if (!opts?.quiet) warn(String(e));
       }
     }
     if (startUrl) await page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: 15e3 });
@@ -4578,7 +4576,7 @@ async function executeFlow(flowId, vars, opts) {
       const duration = Date.now() - t;
       const errorMessage = err instanceof Error ? err.message.split("\n")[0] : String(err);
       if (["click", "fill", "select"].includes(action) && page) {
-        const healed = await attemptHeal(page, label, node.selector, action);
+        const healed = await attemptHeal(page, label, node.selector, action, allowAiRepair, !!opts?.quiet || !!opts?.jsonOutput);
         if (healed) {
           const proposal = createRepairProposal({
             source: "ai-heal",
@@ -4697,13 +4695,13 @@ async function executeFlow(flowId, vars, opts) {
   }
   const totalDuration = Date.now() - runStart;
   let summary = null;
-  if (failed && failedStepInfo && opts?.allowAiSummary !== false) {
-    if (!opts?.jsonOutput) process.stdout.write(import_chalk.default.gray("\n  Analyzing failure...\n"));
+  if (failed && failedStepInfo && allowAiSummary) {
+    if (!opts?.jsonOutput && !opts?.quiet) process.stdout.write(import_chalk.default.gray("\n  Analyzing failure...\n"));
     const steps = db.listSteps(run.id);
     const result = await callAI(buildFailurePrompt({ flowName: flow.name, steps: steps.map((s) => ({ stepNumber: s.stepNumber, name: s.name, action: s.action, selector: s.selector, status: s.status, errorMessage: s.errorMessage })), failedStep: failedStepInfo, scrapeContext: failureScrapeContext }), { mode: "summary", metadata: { flowId: flow.id, runId: run.id } });
     if (result) {
       summary = result.text;
-      if (!opts?.jsonOutput) process.stdout.write(import_chalk.default.gray(`  (via ${result.provider})
+      if (!opts?.jsonOutput && !opts?.quiet) process.stdout.write(import_chalk.default.gray(`  (via ${result.provider})
 `));
     }
   }
@@ -4735,6 +4733,7 @@ async function executeFlow(flowId, vars, opts) {
     }));
     return { passed: !failed, runId: run.id, duration: totalDuration, extractedData, error: failedStepInfo?.errorMessage, scrapeDiagnostics };
   }
+  if (opts?.quiet) return { passed: !failed, runId: run.id, duration: totalDuration, extractedData, error: failedStepInfo?.errorMessage, scrapeDiagnostics };
   divider();
   if (failed) {
     errorMsg("Flow failed");
@@ -5261,9 +5260,9 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
     }
   }
 }
-async function attemptHeal(page, label, selector, _action) {
+async function attemptHeal(page, label, selector, _action, allowAi = true, quiet = false) {
   if (!selector) return null;
-  process.stdout.write(import_chalk.default.yellow("      ~ attempting selector heal...\n"));
+  if (!quiet) process.stdout.write(import_chalk.default.yellow("      ~ attempting selector heal...\n"));
   const cleaned = label.replace(/^(click|tap|press|fill|type in|type|select|check|uncheck|submit|go to|navigate to)\s+/i, "").replace(/\s+(link|button|field|input|checkbox|dropdown|option|element|btn|tab|menu|item)$/i, "").trim();
   const textCandidates = [
     [`a:has-text("${cleaned}")`, "text-link"],
@@ -5279,13 +5278,14 @@ async function attemptHeal(page, label, selector, _action) {
     try {
       const count = await page.locator(candidate).count();
       if (count > 0) {
-        process.stdout.write(import_chalk.default.yellow(`      ~ healed via ${strategy}: ${candidate}
+        if (!quiet) process.stdout.write(import_chalk.default.yellow(`      ~ healed via ${strategy}: ${candidate}
 `));
         return candidate;
       }
     } catch {
     }
   }
+  if (!allowAi) return null;
   const hasAI = !!await isOllamaRunning() || !!process.env.ANTHROPIC_API_KEY;
   if (!hasAI) return null;
   try {
@@ -5343,7 +5343,7 @@ async function runFlow(id, vars) {
   const thresholdRaw = parseFlagValue(process.argv, "--baseline-threshold");
   const visualThreshold = thresholdRaw ? parseFloat(thresholdRaw) : void 0;
   const config = readConfig();
-  const allowAiSummary = !ciMode || (config.policies?.allowAiInCi || "summary-only") !== "off";
+  const allowAiSummary = !process.argv.includes("--no-ai") && (!ciMode || (config.policies?.allowAiInCi || "summary-only") !== "off");
   if (!jsonOutput) {
     printLogo();
     divider();
@@ -5357,6 +5357,10 @@ async function runFlow(id, vars) {
     console.log(import_chalk.default.bold("\n  Running: ") + import_chalk.default.white(flow.name) + (visible ? import_chalk.default.yellow(" [visible]") : "") + (ciMode ? import_chalk.default.cyan(" [ci]") : "") + (baseline ? import_chalk.default.magenta(" [baseline]") : "") + (video ? import_chalk.default.magenta(" [video]") : "") + (trace ? import_chalk.default.blue(" [trace]") : "") + "\n");
   }
   const result = await executeFlow(id, vars, { visible, jsonOutput, ci: ciMode, allowAiSummary, video, trace, baseline, visualThreshold });
+  if (!result.runId && !result.passed) {
+    if (jsonOutput) console.log(JSON.stringify({ passed: false, runId: null, flowId: flow.id, flowName: flow.name, duration: result.duration, error: result.error, steps: [], extractedData: {} }));
+    else errorMsg(result.error || "Flow failed before execution");
+  }
   return { passed: result.passed, runId: result.runId };
 }
 async function runFixFlow(id) {
@@ -9594,65 +9598,88 @@ async function runSuiteShow(name) {
   console.log();
 }
 async function runSuiteRun(name, vars) {
-  printLogo();
-  divider();
+  const ci = process.argv.includes("--ci");
+  const parallel = process.argv.includes("--parallel");
+  const output = parseFlagValue(process.argv, "--output");
+  const jsonOutput = output === "json";
+  const reporter = parseFlagValue(process.argv, "--reporter");
+  const allowAiSummary = !process.argv.includes("--no-ai") && (!ci || (readConfig().policies?.allowAiInCi || "summary-only") !== "off");
+  const started = Date.now();
+  const suiteRunId = (0, import_crypto4.randomUUID)();
   const suite = db.findSuiteByNameOrId(name);
-  if (!suite) {
-    errorMsg("Suite not found: " + name);
-    process.exit(1);
-  }
-  const flows = db.getSuiteFlows(suite.id);
-  if (flows.length === 0) {
-    warn("No flows in this suite.");
-    return;
-  }
-  const parallelMode = process.argv.includes("--parallel");
-  console.log(import_chalk.default.bold(`
-  Suite: ${suite.name}${parallelMode ? import_chalk.default.gray("  [parallel]") : ""}
-`));
-  const lineWidth = 45;
-  console.log(import_chalk.default.gray("  " + "\u2500".repeat(lineWidth)));
+  const profile = getSelectedProfile();
+  const flows = suite ? db.getSuiteFlows(suite.id) : [];
+  const error = !suite ? "Suite not found: " + name : getSelectedProfileName() && !profile ? "Profile not found: " + getSelectedProfileName() : !flows.length ? "No flows in this suite." : void 0;
   const results = [];
-  const suiteStart = Date.now();
-  if (parallelMode) {
-    const settled = await Promise.all(
-      flows.map(
-        (sf, i) => executeFlow(sf.flowId, vars, { quiet: true }).then((result) => ({ index: i + 1, name: sf.flowName, passed: result.passed, duration: result.duration })).catch((err) => ({ index: i + 1, name: sf.flowName, passed: false, duration: 0, error: String(err) }))
-      )
-    );
-    results.push(...settled);
-    results.forEach((r) => {
-      const status = r.passed ? import_chalk.default.green("\u2713") : import_chalk.default.red("\u2717");
-      console.log(`   ${import_chalk.default.gray(String(r.index))}  ${import_chalk.default.white(r.name.padEnd(22).slice(0, 22))}  ${status}  ${import_chalk.default.gray(r.duration + "ms")}`);
-    });
-  } else {
-    for (let i = 0; i < flows.length; i++) {
-      const sf = flows[i];
-      process.stdout.write(`   ${import_chalk.default.gray(String(i + 1))}  ${import_chalk.default.white(sf.flowName.padEnd(22).slice(0, 22))}  `);
-      try {
-        const result = await executeFlow(sf.flowId, vars);
-        const dur = result.duration;
-        process.stdout.write(result.passed ? import_chalk.default.green("\u2713") : import_chalk.default.red("\u2717"));
-        process.stdout.write("  " + import_chalk.default.gray(dur + "ms") + "\n");
-        results.push({ index: i + 1, name: sf.flowName, passed: result.passed, duration: dur });
-      } catch (err) {
-        process.stdout.write(import_chalk.default.red("\u2717") + "  " + import_chalk.default.gray("error") + "\n");
-        results.push({ index: i + 1, name: sf.flowName, passed: false, duration: 0, error: String(err) });
-      }
-    }
+  if (!jsonOutput) {
+    printLogo();
+    divider();
+    console.log(import_chalk.default.bold(`
+  Suite: ${suite?.name || name}${parallel ? import_chalk.default.gray("  [parallel]") : ""}
+`));
   }
-  const totalDuration = Date.now() - suiteStart;
+  const runOne = async (sf, index) => {
+    const base = { index: index + 1, flowId: sf.flowId, name: sf.flowName };
+    try {
+      const result = await executeFlow(sf.flowId, vars, {
+        quiet: true,
+        ci,
+        allowAiSummary,
+        visible: process.argv.includes("--visible"),
+        video: process.argv.includes("--video"),
+        trace: process.argv.includes("--trace")
+      });
+      const executed = result.runId ? db.listSteps(result.runId).length : 0;
+      const passed2 = result.passed && executed > 0;
+      return {
+        ...base,
+        passed: passed2,
+        runId: result.runId || null,
+        duration: result.duration,
+        error: passed2 ? void 0 : result.error || (executed === 0 ? "No executable steps completed" : "Flow failed")
+      };
+    } catch (err) {
+      return { ...base, passed: false, runId: null, duration: 0, error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+  if (!error) {
+    if (parallel) results.push(...await Promise.all(flows.map(runOne)));
+    else for (let i = 0; i < flows.length; i++) results.push(await runOne(flows[i], i));
+  }
+  const duration = Date.now() - started;
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
-  console.log(import_chalk.default.gray("  " + "\u2500".repeat(lineWidth)));
-  console.log();
-  console.log(`  ${import_chalk.default.green(passed + "/" + results.length + " passed")}  \xB7 Total: ${import_chalk.default.gray((totalDuration / 1e3).toFixed(1) + "s")}`);
-  console.log();
-  if (failed > 0) {
-    console.log(import_chalk.default.bold("  Failed:"));
-    results.filter((r) => !r.passed).forEach((r) => console.log(`    ${import_chalk.default.red("\u2717")} ${import_chalk.default.white(r.name)}${r.error ? " \u2014 " + import_chalk.default.gray(r.error.slice(0, 60)) : ""}`));
-    console.log();
-    process.exitCode = 1;
+  const success2 = !error && results.length > 0 && failed === 0;
+  if (!success2) process.exitCode = 1;
+  let junitPath;
+  if (reporter === "junit") {
+    const cases = error ? [{ name: "Suite validation", status: "failed", duration: 0, errorMessage: error }] : results.map((r) => ({ name: r.name, status: r.passed ? "passed" : "failed", duration: r.duration, errorMessage: r.error }));
+    junitPath = await writeJUnitReport(suite?.name || name, `suite-${suiteRunId}`, cases, duration, output && !jsonOutput ? output : null);
+  }
+  if (jsonOutput) {
+    console.log(JSON.stringify({
+      suite: suite?.name || name,
+      profile: profile?.name || null,
+      suiteRunId,
+      success: success2,
+      total: results.length,
+      passed,
+      failed,
+      duration,
+      ci,
+      parallel,
+      results,
+      error,
+      junitPath
+    }));
+  } else {
+    if (error) errorMsg(error);
+    for (const r of results) {
+      console.log(`   ${import_chalk.default.gray(String(r.index))}  ${import_chalk.default.white(r.name)}  ${r.passed ? import_chalk.default.green("\u2713") : import_chalk.default.red("\u2717")}  ${import_chalk.default.gray(r.duration + "ms")}`);
+      if (r.error) console.log(import_chalk.default.gray("      " + r.error));
+    }
+    console.log(`  ${passed}/${results.length} passed \xB7 Total: ${(duration / 1e3).toFixed(1)}s`);
+    if (junitPath) info("JUnit report: " + import_chalk.default.cyan(junitPath));
   }
 }
 async function runBaselineSet(id) {
@@ -12306,7 +12333,7 @@ function initializeDatabase() {
       (name) => manager.findFlowByName(name),
       (id, data) => manager.updateFlow(id, data)
     );
-    if (sync.imported + sync.updated > 0 && process.env.GHOSTRUN_QUIET !== "1") {
+    if (sync.imported + sync.updated > 0 && process.env.GHOSTRUN_QUIET !== "1" && parseFlagValue(process.argv, "--output") !== "json") {
       info(`Synced flows from disk: ${sync.imported} imported, ${sync.updated} updated`);
     }
   }
@@ -12503,6 +12530,7 @@ async function main() {
     console.log(`  ${C("run <id|name> [--var k=v]")}${G("Execute a flow headlessly")}`);
     console.log(`  ${C("run <id> --visible")}${G("Run with visible browser window")}`);
     console.log(`  ${C("run <id> --ci")}${G("CI-safe run (no implicit healing)")}`);
+    console.log(`  ${C("run <id> --no-ai")}${G("Disable model calls for execution and repair")}`);
     console.log(`  ${C("run <id> --output json")}${G("JSON output with extracted data")}`);
     console.log(`  ${C("run <id> --report html")}${G("Run flow + save HTML report")}`);
     console.log(`  ${C("run <id> --reporter junit")}${G("Save JUnit XML report after run")}`);
