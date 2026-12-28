@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseManager } from '../../packages/database/src/manager';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -15,6 +15,13 @@ const project = join(workspace, '.ghostrun');
 const configPath = join(project, 'config.json');
 const dbPath = join(project, 'data', 'ghostrun.db');
 const cli = join(root, 'ghostrun.js');
+// Keep the Playwright binary cache from the real CI/test environment while
+// isolating GhostRun's HOME. Otherwise changing HOME hides installed browsers.
+const browsersPath = process.env.PLAYWRIGHT_BROWSERS_PATH ?? (
+  process.platform === 'darwin' ? join(homedir(), 'Library', 'Caches', 'ms-playwright')
+    : process.platform === 'win32' ? join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'ms-playwright')
+      : join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'ms-playwright')
+);
 let origin: string;
 let aiRequests = 0;
 let selectorFlowId: string;
@@ -47,7 +54,7 @@ function config(policy: 'off' | 'summary-only' = 'off'): void {
 function env(): Record<string, string> {
   return {
     ...Object.fromEntries(Object.entries(process.env).filter((p): p is [string, string] => typeof p[1] === 'string')),
-    HOME: workspace, USERPROFILE: workspace, ANTHROPIC_API_KEY: '',
+    HOME: workspace, USERPROFILE: workspace, PLAYWRIGHT_BROWSERS_PATH: browsersPath, ANTHROPIC_API_KEY: '',
     GHOSTRUN_AI_PROVIDER: 'ollama', GHOSTRUN_OLLAMA_URL: origin,
     GHOSTRUN_OLLAMA_MODEL: 'fixture-model', GHOSTRUN_QUIET: '1',
   };
