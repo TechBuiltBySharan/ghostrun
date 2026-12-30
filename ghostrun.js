@@ -1825,8 +1825,10 @@ async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
   const value = process.env[connectionSecret];
   if (!value) throw new Error("MySQL fixture connection secret is not set");
   const config = parseMysqlFixtureUrl(value);
+  let phase = "driver";
   try {
     const { createConnection } = await import("mysql2/promise");
+    phase = "connect";
     const connection = await createConnection({
       ...config,
       connectTimeout: 5e3,
@@ -1836,9 +1838,13 @@ async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
     });
     const deadline = setTimeout(() => connection.destroy(), 5e3);
     try {
+      phase = "configure";
       await connection.query("SET SESSION sql_select_limit = 1000");
+      phase = "transaction";
       await connection.query("START TRANSACTION READ ONLY");
+      phase = "execute";
       const [rows] = await connection.execute(sql, params);
+      phase = "result";
       if (!Array.isArray(rows) || rows.length > 1e3 || rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))) throw new Error();
       if (Buffer.byteLength(JSON.stringify(rows), "utf8") > 262144) throw new Error();
       return rows;
@@ -1846,8 +1852,27 @@ async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
       clearTimeout(deadline);
       connection.destroy();
     }
-  } catch {
-    throw new Error("MySQL fixture read-only query failed");
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : void 0;
+    const known = /* @__PURE__ */ new Set([
+      "ER_ACCESS_DENIED_ERROR",
+      "ER_DBACCESS_DENIED_ERROR",
+      "ER_NOT_SUPPORTED_AUTH_MODE",
+      "ER_UNKNOWN_SYSTEM_VARIABLE",
+      "ER_PARSE_ERROR",
+      "ER_TABLEACCESS_DENIED_ERROR",
+      "ER_SPECIFIC_ACCESS_DENIED_ERROR",
+      "ER_WRONG_ARGUMENTS",
+      "ER_NOT_SUPPORTED_YET",
+      "ER_BAD_DB_ERROR",
+      "ECONNREFUSED",
+      "ETIMEDOUT",
+      "PROTOCOL_CONNECTION_LOST",
+      "ER_NO_SUCH_TABLE",
+      "ER_BAD_FIELD_ERROR"
+    ]);
+    const suffix = typeof code === "string" && known.has(code) ? ": " + code : "";
+    throw new Error("MySQL fixture read-only query failed (" + phase + suffix + ")");
   }
 }
 
