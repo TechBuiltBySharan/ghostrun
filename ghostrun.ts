@@ -11132,10 +11132,12 @@ async function runDoctor() {
     console.log(`  [${badge}] ${label}${desc}`);
   };
 
-  // 1. Node version >= 18
-  const rawVer = process.version; // e.g. "v20.11.0"
-  const major = parseInt(rawVer.replace('v', '').split('.')[0], 10);
-  check('Node.js >= 18', major >= 18, `${rawVer}`);
+  // 1. The bundled SQLite native addon requires Node-API 10.
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  const runtimeOkay = (major > 22 || (major === 22 && minor >= 14)) &&
+    Number(process.versions.napi ?? 0) >= 10;
+  check('Node.js >= 22.14.0 and Node-API >= 10', runtimeOkay,
+    `${process.version} (Node-API ${process.versions.napi ?? 'unavailable'}) — use a current patched Node 22 or 24 LTS`);
 
   // 1b. Playwright Chromium browser binary — checking that the `playwright` npm
   // package resolves is not enough; the actual browser binary is a separate

@@ -12072,9 +12072,13 @@ async function runDoctor() {
     const desc = detail ? import_chalk.default.gray(" \u2014 " + detail) : "";
     console.log(`  [${badge}] ${label}${desc}`);
   };
-  const rawVer = process.version;
-  const major = parseInt(rawVer.replace("v", "").split(".")[0], 10);
-  check("Node.js >= 18", major >= 18, `${rawVer}`);
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  const runtimeOkay = (major > 22 || major === 22 && minor >= 14) && Number(process.versions.napi ?? 0) >= 10;
+  check(
+    "Node.js >= 22.14.0 and Node-API >= 10",
+    runtimeOkay,
+    `${process.version} (Node-API ${process.versions.napi ?? "unavailable"}) \u2014 use a current patched Node 22 or 24 LTS`
+  );
   let chromiumInstalled = false;
   let chromiumDetail = "could not resolve Chromium executable path \u2014 run: npx playwright install chromium";
   try {

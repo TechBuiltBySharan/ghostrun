@@ -12,7 +12,7 @@ The server reads from the same SQLite database and `.ghostrun/` directory as the
 
 ## Prerequisites
 
-- **Node.js 20 or later** — Vitest 4 and the dev toolchain require Node 20+. Check with `node --version`.
+- **Node.js 22.14.0 or later with Node-API 10** for the forthcoming alpha.19 source. Use a current patched Node 22 or 24 LTS; check with `node --version`. Published alpha.18 retains its original Node 20+ contract until alpha.19 is released. See [native runtime requirements](docs/native-runtime.md).
 - **ghostrun-cli installed** — either globally (`npm install -g ghostrun-cli@2.0.0-alpha.18`) or locally in a project. The MCP server delegates all flow execution to the `ghostrun.js` binary that ships alongside it. This guide targets the alpha.18 prerelease, not the older stable npm `latest` tag.
 - **Playwright browsers** (for browser automation flows only) — run `npx playwright install chromium` once after install.
 

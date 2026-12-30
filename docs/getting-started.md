@@ -10,7 +10,7 @@ This guide walks you through everything from installation to running flows in a 
 
 ## Prerequisites
 
-- Node.js 20 or later
+- Node.js 22.14.0+ with Node-API 10 for the forthcoming alpha.19 source (prefer a current patched Node 22 or 24 LTS); published alpha.18 retains Node 20+
 - npm 9 or later
 - A terminal (macOS, Linux, or WSL on Windows)
 
@@ -18,7 +18,7 @@ This guide walks you through everything from installation to running flows in a 
 
 ## 1. Installation
 
-This guide covers the 2.0 alpha.18 pilot, not npm stable `latest` (currently 1.3.0). Prefer Node.js 20 for the published native dependency. Pin the CLI globally with npm:
+This guide covers the 2.0 alpha.18 pilot, not npm stable `latest` (currently 1.3.0). Use Node.js 20 for alpha.18 if its older native binding is needed; the forthcoming alpha.19 uses bundled N-API native SQLite. See [native runtime requirements](native-runtime.md). Pin the CLI globally with npm:
 
 ```bash
 npm install -g ghostrun-cli@2.0.0-alpha.18
@@ -271,7 +271,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -503,7 +503,7 @@ Example output:
 ```
 GhostRun Doctor
 ===============
-Node.js       v20.11.0    OK
+Node.js       v22.24.0    OK
 npm           10.2.4      OK
 Playwright    installed   OK
 Data dir      ~/.ghostrun OK

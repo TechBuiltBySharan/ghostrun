@@ -20,6 +20,7 @@
     "REFERENCE.md",
     "CHANGELOG.md",
     "LICENSE",
+    "docs/native-runtime.md",
     "templates/"
   ],
   "bin": {
@@ -28,7 +29,7 @@
   },
   "scripts": {
     "build": "npm run typecheck && npm run build:bin",
-    "build:bin": "esbuild ghostrun.ts --bundle --platform=node --format=cjs --target=node18 --packages=external --outfile=ghostrun.js && esbuild mcp-server.ts --bundle --platform=node --format=cjs --target=node18 --packages=external --outfile=mcp-server.js && chmod +x ghostrun.js mcp-server.js",
+    "build:bin": "esbuild ghostrun.ts --bundle --platform=node --format=cjs --target=node22.14 --packages=external --outfile=ghostrun.js && esbuild mcp-server.ts --bundle --platform=node --format=cjs --target=node22.14 --packages=external --outfile=mcp-server.js && chmod +x ghostrun.js mcp-server.js",
     "dev": "npx tsx ghostrun.ts",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
@@ -68,13 +69,13 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.14.0"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.112.4",
     "@clack/prompts": "^1.7.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "better-sqlite3": "^9.6.0",
+    "better-sqlite3": "13.2.0",
     "chalk": "^4.1.2",
     "keytar": "^7.9.0",
     "node-cron": "^4.6.0",
