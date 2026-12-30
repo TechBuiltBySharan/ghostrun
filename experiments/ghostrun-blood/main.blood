@@ -1,6 +1,6 @@
 namespace ghostrun_blood
 
-// Experimental multi-step API runner: sequential GET and response assertions on loopback.
+// Experimental multi-step API runner: sequential HTTP and response assertions on loopback.
 // No auth, secret handling, redirects, browser execution or production TLS.
 @derive(std.Json)
 struct StepResult {
@@ -38,6 +38,9 @@ struct Step {
     id: str,
     kind: str,
     url: str = "",
+    method: str = "GET",
+    body_json: str = "",
+    accept_json: bool = false,
     expected_status: u64 = 0,
     max_status: u64 = 0,
     expected_text: str = "",
@@ -72,6 +75,18 @@ fn keys_ok(v: std.json.Value, allowed: [str]) -> bool {
                 seen.push(key.clone())
             }
             true
+        },
+        _ => false,
+    }
+}
+
+fn has_key(v: std.json.Value, key: str) -> bool {
+    match v {
+        .Object { keys, .. } => {
+            for i in 0u64..keys.len() {
+                if keys.get(i) == key { return true }
+            }
+            false
         },
         _ => false,
     }
@@ -130,6 +145,25 @@ fn scalar(v: std.json.Value) -> bool {
     v.is_null() || v.is_bool() || v.as_i64().is_some()
 }
 
+// Shallow typed object only: no duplicate keys, arrays, nested structures or templates.
+fn safe_json_body(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, .. } => {
+            if keys.len() > 64 { return false }
+            let seen: Vec<str> = []
+            for i in 0u64..keys.len() {
+                let key = keys.get(i)
+                if key.is_empty() || key.len() > 128 || key.contains("{{") || seen.contains(key) { return false }
+                let value = v.get(key) ?? return false
+                if !scalar(value) { return false }
+                seen.push(key.clone())
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
 fn status_value(v: std.json.Value) -> u64 fails { InvalidFlow } {
     let n = v.as_u64() ?? fail InvalidFlow.Invalid
     if n < 100 || n > 599 { fail InvalidFlow.Invalid }
@@ -142,8 +176,31 @@ fn parse_step(node: std.json.Value) -> Step fails { InvalidFlow } {
     let action = string(node, "action")
     if action == "http:request" {
         let url = string(node, "url")
-        if !keys_ok(node, ["id", "type", "action", "method", "url", "label"]) || string(node, "method") != "GET" || !loopback_url(url) { fail InvalidFlow.Invalid }
-        return Step { id, kind: "http:request", url }
+        let method = string(node, "method")
+        if !keys_ok(node, ["id", "type", "action", "method", "url", "label", "headers", "body"]) || !loopback_url(url) { fail InvalidFlow.Invalid }
+        if method != "GET" && method != "POST" && method != "PUT" && method != "PATCH" { fail InvalidFlow.Invalid }
+        let headers = field(node, "headers")
+        let accept_json: bool = false
+        if has_key(node, "headers") {
+            if !keys_ok(headers, ["Accept", "Content-Type"]) { fail InvalidFlow.Invalid }
+            if has_key(headers, "Accept") {
+                if string(headers, "Accept") != "application/json" { fail InvalidFlow.Invalid }
+                accept_json = true
+            }
+            if has_key(headers, "Content-Type") {
+                if method == "GET" || string(headers, "Content-Type") != "application/json" { fail InvalidFlow.Invalid }
+            }
+        }
+        let body_json: str = ""
+        if method == "GET" {
+            if has_key(node, "body") { fail InvalidFlow.Invalid }
+        } else {
+            let body = unique_field(node, "body")?
+            if !safe_json_body(body) { fail InvalidFlow.Invalid }
+            body_json = body.encode()
+            if body_json.len() > 16384 { fail InvalidFlow.Invalid }
+        }
+        return Step { id, kind: "http:request", url, method, body_json, accept_json }
     }
     if action != "assert:response" { fail InvalidFlow.Invalid }
     if !(field(node, "assertType").is_null() || field(node, "assertType").is_str()) || !(field(node, "assert").is_null() || field(node, "assert").is_str()) { fail InvalidFlow.Invalid }
@@ -294,7 +351,14 @@ fn run_plan(plan: Plan) -> CaseResult needs { http.Client, std.sys.Clock } {
         if step.kind == "http:request" {
             status = 0
             body = ""
-            let req = http.ClientRequest.get(step.url).with_timeout(http.ClientTimeout { total_ms: 2000 }).with_max_response_bytes(1024 * 1024)
+            let req = if step.method == "POST" { http.ClientRequest.post(step.url) }
+                else if step.method == "PUT" { http.ClientRequest.put(step.url) }
+                else if step.method == "PATCH" { http.ClientRequest.patch(step.url) }
+                else { http.ClientRequest.get(step.url) }
+            if step.method != "GET" { req = req.with_json_body(step.body_json) }
+            // Constant, allowlisted header. No credential or arbitrary header forwarding.
+            if step.accept_json { req = req.with_header("Accept", "application/json") ?? return case_fail(plan.name, "Cannot construct allowlisted header") }
+            req = req.with_timeout(http.ClientTimeout { total_ms: 2000 }).with_max_response_bytes(1024 * 1024)
             let response: Option<http.ClientResponse> = try { .Some(http.Client.execute(req)?) } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => .None }
             if response is .Some(resp) {
                 status = resp.status.to_u64()
@@ -310,7 +374,7 @@ fn run_plan(plan: Plan) -> CaseResult needs { http.Client, std.sys.Clock } {
 
 fn run_file(path: str) -> CaseResult needs { std.sys.Fs, http.Client, std.sys.Clock } {
     let text = read_private(path, 1024 * 1024) ?? return case_fail(path, "Cannot read bounded flow JSON")
-    let plan = parse_flow(text) ?? return case_fail(path, "Invalid or unsupported flow (requires sequential loopback GET and supported response assertions)")
+    let plan = parse_flow(text) ?? return case_fail(path, "Invalid or unsupported flow (requires sequential loopback HTTP and supported response assertions)")
     run_plan(plan)
 }
 

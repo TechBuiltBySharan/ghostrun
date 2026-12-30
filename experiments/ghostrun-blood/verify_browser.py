@@ -49,7 +49,7 @@ def invoke(*a,code=0,env=None):
 
 def run(flow,code,adapter=bridge,env=None):
     m=invoke('browser:run',project,node,adapter,flow,code=code,env=env)
-    assert m['version']=='0.0.4' and m['suiteName']=='browser' and m['report']['success'] is (code==0)
+    assert m['version']=='0.0.5' and m['suiteName']=='browser' and m['report']['success'] is (code==0)
     assert invoke('show',project,m['runId'])==m
     xml=ET.parse(store/'runs'/m['runId']/'junit.xml').getroot();assert int(xml.attrib['failures'])==int(code!=0)
     return m

@@ -26,6 +26,7 @@ args = p.parse_args()
 binary = args.binary.resolve()
 base = Path(tempfile.mkdtemp(prefix='ghostrun-blood-verify-'))
 requests = []
+mutations = []
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -43,6 +44,18 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.wfile.write(bodies.get(self.path, b'{"ok":true}'))
         except (BrokenPipeError, ConnectionResetError):
             pass
+    def echo_json(self):
+        requests.append(self.path)
+        raw = self.rfile.read(int(self.headers.get('Content-Length','0')))
+        data = json.loads(raw)
+        mutations.append((self.command, self.path, data, self.headers.get('Content-Type'), self.headers.get('Accept')))
+        self.send_response(201 if self.command == 'POST' else 200)
+        self.send_header('Content-Type','application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps({'data': data, 'method': self.command}).encode())
+    do_POST = echo_json
+    do_PUT = echo_json
+    do_PATCH = echo_json
     def log_message(self, *_): pass
 
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
@@ -98,7 +111,7 @@ def invoke(paths, expected, counts, request_count=None):
 
 try:
     version = subprocess.run([str(binary), '--version'], capture_output=True, text=True, timeout=15)
-    assert version.returncode == 0 and version.stdout.strip() == '0.0.4', version.stdout
+    assert version.returncode == 0 and version.stdout.strip() == '0.0.5', version.stdout
     good = write('good', flow('Healthy', 200))
     wrong = write('wrong', flow('Wrong <&> "status"', 201))
     no = write('missing', flow('Expected not found', 404, origin + '/missing'))
@@ -199,6 +212,53 @@ try:
     multi_case('malformed-json-response',lambda g:g['nodes'][3].update(url=origin+'/bad-json'),1,2)
     multi_case('invalid-utf8-response',lambda g:g['nodes'][0].update(url=origin+'/invalid-utf8'),1,1)
     multi_case('null-equality',lambda g:g['nodes'][5].update(path='$.user.nickname',expected=None),0,2)
+
+    # Real mutation calls target only this synthetic echo fixture; nothing is deleted or persisted.
+    def mutation_flow(method, body=None, headers=None):
+        f = flow(method, 201 if method == 'POST' else 200, origin + '/echo')
+        g=f['flow']['graph']
+        g['nodes'][0].update(method=method, body={'id':42,'active':True,'name':'Alice','note':None} if body is None else body,
+                             headers={'Accept':'application/json','Content-Type':'application/json'} if headers is None else headers)
+        g['nodes'].append({'id':'echo','type':'action','action':'assert:response','assertType':'json:path','path':'$.data.id','expected':42})
+        g['edges'].append({'source':'check','target':'echo'})
+        return f
+    for method in ['POST','PUT','PATCH']:
+        f=mutation_flow(method)
+        _, data, _ = invoke([write(method,f)],0,(1,1,0),1)
+        assert mutations[-1]==(method,'/echo',{'id':42,'active':True,'name':'Alice','note':None},'application/json','application/json'), mutations[-1]
+        assert [x['status'] for x in data['results'][0]['steps']]==['passed']*3
+        print('PASS actual typed JSON',method)
+    for label, edit in [
+      ('delete',lambda n:n.update(method='DELETE')),
+      ('no-body',lambda n:n.pop('body')),
+      ('null-body',lambda n:n.update(body=None)),
+      ('body-list',lambda n:n.update(body=[42])),
+      ('nested-body',lambda n:n.update(body={'id':{'nested':42}})),
+      ('templated-body',lambda n:n.update(body={'id':'{{secret}}'})),
+      ('huge-body',lambda n:n.update(body={'name':'x'*17000})),
+      ('auth-header',lambda n:n.update(headers={'Authorization':'Bearer test'})),
+      ('cookie-header',lambda n:n.update(headers={'Cookie':'test'})),
+      ('header-injection',lambda n:n.update(headers={'Accept':'application/json\r\nX-Test: injected'})),
+      ('header-type',lambda n:n.update(headers=None)),
+      ('get-with-body',lambda n:n.update(method='GET')),
+      ('arbitrary-content-type',lambda n:n.update(headers={'Content-Type':'text/plain'})),
+    ]:
+        f=mutation_flow('POST');edit(f['flow']['graph']['nodes'][0])
+        invoke([write(label,f)],1,(1,0,1),0)
+        print('PASS rejected',label,'zero requests')
+    f=mutation_flow('POST')
+    dup=base/'body-duplicate.json'
+    dup.write_text(json.dumps(f).replace('"id": 42','"id": 99, "id": 42'))
+    invoke([dup],1,(1,0,1),0)
+    print('PASS duplicate JSON body key rejected')
+    f=mutation_flow('POST')
+    g=f['flow']['graph'];g['nodes'][1]['expected']=500
+    g['nodes'].extend([{'id':'second','type':'action','action':'http:request','method':'PATCH','url':origin+'/echo','body':{'id':42}},
+                       {'id':'second-check','type':'action','action':'assert:response','assertType':'status','expected':200}])
+    g['edges'].extend([{'source':'echo','target':'second'},{'source':'second','target':'second-check'}])
+    _, data, _=invoke([write('mutation-fail-fast',f)],1,(1,0,1),1)
+    assert [x['status'] for x in data['results'][0]['steps']]==['passed','failed','skipped','skipped','skipped']
+    print('PASS failed mutation assertion prevents later mutation')
 
     if args.baseline:
         cli = args.baseline.resolve()

@@ -49,7 +49,7 @@ def invoke(*args, code=0):
     return json.loads(p.stdout) if p.stdout.strip() else None
 
 def check_manifest(m, passed, counts):
-    assert m['version']=='0.0.4' and m['schemaVersion']==1
+    assert m['version']=='0.0.5' and m['schemaVersion']==1
     r=m['report']; assert r['success'] is passed
     assert tuple(r[k] for k in ('total','passed','failed'))==counts
     path=store/'runs'/m['runId']; assert path.is_dir()
