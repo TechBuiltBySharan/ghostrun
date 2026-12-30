@@ -33,3 +33,5 @@ This compares repeated fresh-process elapsed times for one tiny HTTP test, not e
 ## Explicitly not supported yet
 
 Multi-action graph traversal, profiles/secrets, headers, request bodies, cookies, authentication, non-GET methods, arbitrary URLs, HTTPS, parallel runs, browser actions, recording, repairs, MCP, SQLite run/history persistence, load testing, screenshots and Windows/macOS validation. Never use experimental output as a real production QA gate. Future work: add fixture-based feature parity one step at a time, use a vetted HTTP/TLS transport before broadening network support, keep Playwright as a bridge for browser tests, and verify Windows and Linux builds before considering any packaging. No npm tag or release is created from this experiment.
+
+See [initial benchmark notes](BENCHMARK.md) for raw measurements and limitations.

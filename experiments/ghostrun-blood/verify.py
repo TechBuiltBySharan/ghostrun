@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -164,6 +165,21 @@ try:
                 times_b.append(invoke([good],0,(1,1,0),1)[0])
                 times_n.append(baseline('good',0,(1,1,0)))
         print(json.dumps({'iterations':args.iterations,'blood_ms_median':round(statistics.median(times_b)*1000,2),'alpha18_ms_median':round(statistics.median(times_n)*1000,2),'blood_ms':[round(t*1000,2) for t in times_b],'alpha18_ms':[round(t*1000,2) for t in times_n]},indent=2))
+        if sys.platform == 'linux':
+            # Measure a single child in a fresh wrapper process. Linux ru_maxrss is KiB.
+            # Separate from timing so wrapper startup is not part of elapsed-time samples.
+            wrapper = "import json,resource,subprocess,sys; p=subprocess.run(sys.argv[1:],capture_output=True,text=True,timeout=30); print(json.dumps({'rss':resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,'code':p.returncode,'stdout':p.stdout}))"
+            def peak(cmd, cwd=None, child_env=None):
+                p = subprocess.run([sys.executable, '-c', wrapper, *map(str,cmd)], cwd=cwd, env=child_env, capture_output=True, text=True, timeout=40)
+                assert p.returncode == 0, p.stderr
+                data = json.loads(p.stdout); assert data['code'] == 0, data
+                assert json.loads(data['stdout'])['success'] is True
+                return data['rss']
+            rss_b=[]; rss_n=[]
+            for i in range(5):
+                rss_b.append(peak([binary, base / f'rss-{i}.xml', good]))
+                rss_n.append(peak([args.node, cli, 'suite:run', 'good', '--ci', '--no-ai', '--output', 'json', '--reporter', 'junit'], project, env))
+            print(json.dumps({'rss_samples':5,'blood_peak_rss_kib_median':statistics.median(rss_b),'alpha18_peak_rss_kib_median':statistics.median(rss_n),'blood_peak_rss_kib':rss_b,'alpha18_peak_rss_kib':rss_n}, indent=2))
     print('Reports retained at',base)
 finally:
     server.shutdown(); server.server_close()
