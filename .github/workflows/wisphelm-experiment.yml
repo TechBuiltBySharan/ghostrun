@@ -59,3 +59,5 @@ jobs:
           blood build -o phantom-blood
       - name: Verify mock contract and real owned Chromium (sandbox enabled)
         run: python3 verify.py ./phantom-blood --chrome "$WISPHELM_CHROME"
+      - name: Verify native-owned Chromium launch, discovery, and process cleanup
+        run: python3 verify_owned.py ./phantom-blood --chrome "$WISPHELM_CHROME"

@@ -5,7 +5,7 @@ namespace phantom_blood
 // and a trusted inert HTTP fixture. All CDP methods and JS expressions are fixed.
 
 @derive(Copy)
-enum ProbeError { Invalid, Connect, Transport, Protocol, Navigate, NotReady, TitleMismatch }
+enum ProbeError { Invalid, Connect, Transport, Protocol, Navigate, NotReady, TitleMismatch, Profile, Binary, Launch, Discovery }
 
 @derive(std.Json)
 struct Evidence {
@@ -164,23 +164,33 @@ fn stage(e: ProbeError) -> str {
         .Navigate => "navigation_failed",
         .NotReady => "document_not_ready",
         .TitleMismatch => "title_mismatch",
+        .Profile => "private_profile_invalid",
+        .Binary => "browser_version_invalid",
+        .Launch => "browser_launch_failed",
+        .Discovery => "owned_discovery_failed",
     }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--version" {
-            std.sys.Stdio.write_out("0.0.1\n") ?? return 2
+            std.sys.Stdio.write_out("0.0.2\n") ?? return 2
             return 0
         }
         let begin = std.sys.Clock.now()
-        if args.len() != 3 || !allowed_ws(args[0]) || !allowed_fixture(args[1]) || args[2].is_empty() || args[2].len() > 256 {
+        let owned = args.len() == 5 && args[0] == "owned-run"
+        let valid = if owned {
+            private_root(args[2]) && trusted_browser_path(args[1]) && allowed_fixture(args[3]) && !args[4].is_empty() && args[4].len() <= 256
+        } else {
+            args.len() == 3 && allowed_ws(args[0]) && allowed_fixture(args[1]) && !args[2].is_empty() && args[2].len() <= 256
+        }
+        if !valid {
             std.sys.Stdio.write_out("{\"passed\":false,\"stage\":\"invalid_input\",\"durationMs\":0}\n") ?? return 2
             return 2
         }
         let status = try {
-            let passed = probe(args[0], args[1], args[2])?
+            let passed = if owned { owned_probe(OwnedInput { chrome: args[1].clone(), base: args[2].clone(), fixture: args[3].clone(), expected: args[4].clone() })? } else { probe(args[0], args[1], args[2])? }
             if passed { "passed" } else { "protocol_error" }
         } catch { e => stage(e) }
         let end = std.sys.Clock.now()

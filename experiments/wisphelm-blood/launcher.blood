@@ -1,0 +1,193 @@
+namespace phantom_blood
+
+// The native launcher only accepts a trusted, explicitly selected version-pinned
+// Chrome for Testing binary and a private temporary run root. No shell commands,
+// caller flags, reused profile, external navigation or environment inheritance.
+const CHROME_VERSION: str = "159.0.8154.112"
+
+struct DebugIdentity { port: u64, path: str }
+
+fn path_chars(path: str) -> bool {
+    if !path.starts_with("/") || path.len() > 2048 { return false }
+    for i in 0u64..path.len() {
+        let ch = path.byte(i)
+        if ch < 32u8 || ch == 127u8 { return false }
+    }
+    true
+}
+
+fn private_root(path: str) -> bool needs { std.sys.Fs } {
+    if !path.starts_with("/tmp/") || !path_chars(path) { return false }
+    let st = std.sys.Fs.stat(path) ?? return false
+    if st.kind != .Dir || (st.mode & 63u16) != 0u16 { return false }
+    let resolved = std.sys.Fs.resolve(path) ?? return false
+    resolved == path
+}
+
+fn trusted_browser_path(path: str) -> bool needs { std.sys.Fs } {
+    if !path_chars(path) || !path.ends_with("/chrome-headless-shell") { return false }
+    let st = std.sys.Fs.stat(path) ?? return false
+    if st.kind != .File { return false }
+    let resolved = std.sys.Fs.resolve(path) ?? return false
+    resolved == path
+}
+
+fn browser_id_path(path: str) -> bool {
+    let prefix = "/devtools/browser/"
+    if !path.starts_with(prefix) || path.len() != prefix.len() + 36 { return false }
+    for i in 0u64..36u64 {
+        let b = path.byte(prefix.len() + i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' { return false }
+        } else if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
+    }
+    true
+}
+
+fn parse_debug_identity(text: str) -> DebugIdentity fails { ProbeError } {
+    let parts = text.split("\n")
+    if parts.len() != 2 && !(parts.len() == 3 && parts[2].is_empty()) { fail ProbeError.Discovery }
+    let port_s = parts[0]
+    if port_s.is_empty() || port_s.len() > 5 { fail ProbeError.Discovery }
+    for i in 0u64..port_s.len() {
+        let b = port_s.byte(i)
+        if b < '0' || b > '9' { fail ProbeError.Discovery }
+    }
+    let port = std.num.parse_u64(port_s) ?? fail ProbeError.Discovery
+    if port == 0 || port > 65535 || "$port" != port_s || !browser_id_path(parts[1]) { fail ProbeError.Discovery }
+    DebugIdentity { port, path: parts[1].clone() }
+}
+
+fn loopback_discovery(port: u64, leaf: str) -> std.json.Value needs { http.Client } fails { ProbeError } {
+    if port == 0 || port > 65535 || (leaf != "/json/version" && leaf != "/json/list") { fail ProbeError.Discovery }
+    // ClientFetch is directly provided: no redirect-following layer.
+    let url = "http://127.0.0.1:$port$leaf"
+    let req = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { connect_ms: 1000, headers_ms: 1000, total_ms: 1500, idle_ms: 1000 }).with_max_response_bytes(65536)
+    let resp = http.Client.execute(req) ?? fail ProbeError.Discovery
+    if resp.status != 200u16 { fail ProbeError.Discovery }
+    let text = resp.text() ?? fail ProbeError.Discovery
+    std.json.Value.parse(text) ?? fail ProbeError.Discovery
+}
+
+fn version_identity(value: std.json.Value, identity: DebugIdentity) -> bool {
+    if !object_unique(value) { return false }
+    let browser = (unique(value, "Browser") ?? return false).as_str() ?? return false
+    if browser != "HeadlessChrome/$CHROME_VERSION" && browser != "Chrome/$CHROME_VERSION" { return false }
+    let expected = "ws://127.0.0.1:${identity.port}${identity.path}"
+    let endpoint = (unique(value, "webSocketDebuggerUrl") ?? return false).as_str() ?? return false
+    endpoint == expected
+}
+
+fn blank_page(value: std.json.Value, port: u64) -> str fails { ProbeError } {
+    if !value.is_array() || value.len() != 1 { fail ProbeError.Discovery }
+    let page = value.at(0) ?? fail ProbeError.Discovery
+    if !object_unique(page) { fail ProbeError.Discovery }
+    let kind = unique(page, "type")?.as_str() ?? fail ProbeError.Discovery
+    let url = unique(page, "url")?.as_str() ?? fail ProbeError.Discovery
+    let id = unique(page, "id")?.as_str() ?? fail ProbeError.Discovery
+    let ws = unique(page, "webSocketDebuggerUrl")?.as_str() ?? fail ProbeError.Discovery
+    let expect = "ws://127.0.0.1:$port/devtools/page/$id"
+    if kind != "page" || url != "about:blank" || id.is_empty() || !allowed_ws(ws) || ws != expect { fail ProbeError.Discovery }
+    ws
+}
+
+fn browser_env(run: str) -> Vec<str> {
+    ["PATH=/usr/bin:/bin", "HOME=$run", "TMPDIR=$run", "XDG_CACHE_HOME=$run/cache", "XDG_CONFIG_HOME=$run/config", "LANG=C.UTF-8"]
+}
+
+fn wait_for_debug(mut child: std.sys.IoChild, profile: str) -> DebugIdentity
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { ProbeError } {
+    let path = std.path.join(profile, "DevToolsActivePort")
+    let deadline = http.read_deadline(std.sys.Clock.now(), 8000)
+    loop {
+        if std.sys.Clock.now() >= deadline { fail ProbeError.Discovery }
+        let exited = child.try_wait() ?? fail ProbeError.Launch
+        if exited.is_some() { fail ProbeError.Launch }
+        if std.sys.Fs.exists(path) ?? fail ProbeError.Discovery {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 256) ?? fail ProbeError.Discovery
+            let text = bytes.to_str() ?? fail ProbeError.Discovery
+            return parse_debug_identity(text)?
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+struct OwnedInput { chrome: str, base: str, fixture: str, expected: str }
+
+fn owned_probe(input: OwnedInput) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client }
+    fails { ProbeError } {
+    let chrome = input.chrome.clone()
+    let base = input.base.clone()
+    if !(std.os.target() is .Linux) || !private_root(base) || !trusted_browser_path(chrome) { fail ProbeError.Profile }
+    let nonce = std.sys.Random.bytes(16) ?? fail ProbeError.Profile
+    let run = std.path.join(base, "wisphelm-${std.enc.hex_str(nonce.view_of())}")
+    std.sys.Fs.create_dir_mode(run, 448) ?? fail ProbeError.Profile
+    if !private_root(run) { fail ProbeError.Profile }
+    let profile = std.path.join(run, "profile")
+    std.sys.Fs.create_dir_mode(profile, 448) ?? fail ProbeError.Profile
+
+    let version_cmd = std.sys.command(chrome)
+    version_cmd.env = .Some(browser_env(run))
+    std.sys.in_dir(mut version_cmd, run)
+    std.sys.arg(mut version_cmd, "--version")
+    std.sys.timeout(mut version_cmd, 3_000_000_000)
+    let info = std.sys.Process.run_status(version_cmd) ?? fail ProbeError.Binary
+    if !(info.status is .Code { code: 0 }) || info.stdout.trim() != "Google Chrome for Testing $CHROME_VERSION" { fail ProbeError.Binary }
+
+    let cmd = std.sys.command(chrome)
+    cmd.env = .Some(browser_env(run))
+    std.sys.in_dir(mut cmd, run)
+    for flag in ["--headless", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--user-data-dir=$profile", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--no-first-run", "--no-default-browser-check", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "about:blank"] {
+        std.sys.arg(mut cmd, flag)
+    }
+    std.sys.timeout(mut cmd, 18_000_000_000)
+    // All children are test-owned; never detach. Drop browser logs (no ambient outputs).
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, opts) ?? fail ProbeError.Launch
+    // Consumes and reaps the owned group on success and every failure path.
+    defer child.abort()
+    let leader = child.pid()
+    if leader <= 1u32 { fail ProbeError.Launch }
+    // Private diagnostic marker enables the harness to verify only this group.
+    let marker = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(std.path.join(run, "owner.pid")), .CreateNew, 384) ?? fail ProbeError.Profile
+    defer std.sys.Fs.close_quiet(move marker)
+    std.sys.Fs.write_all(marker, "$leader\n") ?? fail ProbeError.Profile
+    std.sys.Fs.sync(marker, .Stable) ?? fail ProbeError.Profile
+
+    let identity = wait_for_debug(mut child, profile)?
+    let version = loopback_discovery(identity.port, "/json/version")?
+    if !version_identity(version, identity) { fail ProbeError.Discovery }
+    let pages = loopback_discovery(identity.port, "/json/list")?
+    let ws = blank_page(pages, identity.port)?
+    let exited = child.try_wait() ?? fail ProbeError.Launch
+    if exited.is_some() { fail ProbeError.Launch }
+    probe(ws, input.fixture, input.expected)?
+}
+
+test "debug identity is exactly one bounded port and browser UUID" {
+    let ok = parse_debug_identity("1337\n/devtools/browser/e64cb75b-c9cb-49a2-a06f-743f9c593299\n")?
+    assert ok.port == 1337
+    assert ok.path == "/devtools/browser/e64cb75b-c9cb-49a2-a06f-743f9c593299"
+    let bad1 = try { let _ = parse_debug_identity("0\n/devtools/browser/e64cb75b-c9cb-49a2-a06f-743f9c593299")?; false } catch { ProbeError.Discovery => true, _ => ? }
+    let bad2 = try { let _ = parse_debug_identity("1337\n/devtools/page/x")?; false } catch { ProbeError.Discovery => true, _ => ? }
+    let bad3 = try { let _ = parse_debug_identity("1337\n/devtools/browser/e64cb75b-c9cb-49a2-a06f-743f9c593299\nextra")?; false } catch { ProbeError.Discovery => true, _ => ? }
+    let bad4 = try { let _ = parse_debug_identity(" 1337\n/devtools/browser/e64cb75b-c9cb-49a2-a06f-743f9c593299")?; false } catch { ProbeError.Discovery => true, _ => ? }
+    assert bad1 && bad2 && bad3 && bad4
+}
+
+test "discovery rejects wrong browser identity and nonblank or mismatched targets" {
+    let id = parse_debug_identity("1337\n/devtools/browser/e64cb75b-c9cb-49a2-a06f-743f9c593299")?
+    let good = std.json.Value.parse("{\"Browser\":\"HeadlessChrome/159.0.8154.112\",\"webSocketDebuggerUrl\":\"ws://127.0.0.1:1337/devtools/browser/e64cb75b-c9cb-49a2-a06f-743f9c593299\"}")?
+    assert version_identity(good, id)
+    let bad = std.json.Value.parse("{\"Browser\":\"Chrome/159.0.8154.112\",\"webSocketDebuggerUrl\":\"ws://127.0.0.1:1338/devtools/browser/e64cb75b-c9cb-49a2-a06f-743f9c593299\"}")?
+    assert !version_identity(bad, id)
+    let pages = std.json.Value.parse("[{\"id\":\"PAGE\",\"type\":\"page\",\"url\":\"about:blank\",\"webSocketDebuggerUrl\":\"ws://127.0.0.1:1337/devtools/page/PAGE\"}]")?
+    assert blank_page(pages, 1337)? == "ws://127.0.0.1:1337/devtools/page/PAGE"
+    let wrong = try { let _ = blank_page(pages, 1338)?; false } catch { ProbeError.Discovery => true, _ => ? }
+    assert wrong
+    let nonblank = std.json.Value.parse("[{\"id\":\"PAGE\",\"type\":\"page\",\"url\":\"http://127.0.0.1:1337/fixture\",\"webSocketDebuggerUrl\":\"ws://127.0.0.1:1337/devtools/page/PAGE\"}]")?
+    let deny = try { let _ = blank_page(nonblank, 1337)?; false } catch { ProbeError.Discovery => true, _ => ? }
+    assert deny
+}
