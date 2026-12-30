@@ -47,8 +47,12 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
+      - name: Install pinned official MCP SDK (test only)
+        working-directory: experiments/ghostrun-blood/mcp-test
+        run: npm ci --ignore-scripts
       - name: Run isolated native CLI tests
         run: |
           python3 verify.py ./ghostrun_blood
           python3 verify_project.py ./ghostrun_blood
           python3 verify_browser.py ./ghostrun_blood
+          python3 verify_mcp.py ./ghostrun_blood mcp-test/client.mjs

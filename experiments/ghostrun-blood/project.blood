@@ -2,7 +2,7 @@ namespace ghostrun_blood
 
 // Dedicated project storage; never touches the existing GhostRun .ghostrun directory.
 const PROJECT_MARKER: str = "{\"schemaVersion\":1,\"product\":\"ghostrun-blood\"}\n"
-const VERSION: str = "0.0.7"
+const VERSION: str = "0.0.8"
 
 struct Project { base: str, root: str, runs: str, suites: str }
 enum ProjectError { Invalid { detail: str } }
@@ -237,7 +237,7 @@ fn suite_schema(p: Project, name: str) -> u64 needs { std.sys.Fs } fails { Proje
     version
 }
 
-fn list_suites(p: Project) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } {
+fn suite_list_json(p: Project) -> str needs { std.sys.Fs } fails { ProjectError } {
     let out: str = "["
     let first: bool = true
     let entries = std.sys.Fs.list(p.suites) ?? fail ProjectError.Invalid { detail: "Cannot list suites" }
@@ -253,8 +253,10 @@ fn list_suites(p: Project) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectEr
         first = false
     }
     out.push("]")
-    emit(out)?
+    out
 }
+
+fn list_suites(p: Project) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } { emit(suite_list_json(p)?)? }
 
 fn run_id_ok(id: str) -> bool {
     if id.len() != 47 || !id.starts_with("r") || id.byte(14) != '-' { return false }
@@ -302,24 +304,28 @@ fn begin_run(p: Project) -> RunContext needs { std.sys.Fs, std.sys.Clock, std.sy
     RunContext { id, dir, started }
 }
 
-fn finish_run(run: RunContext, name: str, move report: SuiteResult) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } {
+fn finish_run(run: RunContext, name: str, move report: SuiteResult) -> RunManifest needs { std.sys.Fs } fails { ProjectError } {
     let manifest = RunManifest { schemaVersion:1, version:VERSION, runId:run.id.clone(), suiteName:name.clone(), startedAtMs:run.started, report }
     write_private_new(std.path.join(run.dir,"junit.xml"),junit(manifest.report))?
     write_private_new(std.path.join(run.dir,"manifest.json"),"${std.json.encode(manifest)}\n")?
     // Completion is last, only after both evidence files have been flushed.
     write_private_new(std.path.join(run.dir,"complete"),"${run.id}\n")?
+    manifest
+}
+
+fn emit_manifest(manifest: RunManifest) -> u8 needs { std.sys.Stdio } fails { ProjectError } {
     emit(std.json.encode(manifest))?
     if manifest.report.success { 0 } else { 1 }
 }
 
-fn persistent_run(p: Project, name: str, paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } fails { ProjectError } {
+fn run_api_manifest(p: Project, name: str, paths: [str]) -> RunManifest needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { ProjectError } {
     if !valid_flow_list(paths) { fail ProjectError.Invalid { detail: "Run requires a distinct list of at most 128 project-relative JSON paths" } }
     let run = begin_run(p)?
     let report = project_suite(p,paths)
     finish_run(run,name,move report)?
 }
 
-fn persistent_mixed_run(p: Project, tools: BrowserTools, saved: MixedSuite) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Env, http.Client } fails { ProjectError } {
+fn run_mixed_manifest(p: Project, tools: BrowserTools, saved: MixedSuite) -> RunManifest needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, http.Client } fails { ProjectError } {
     let run = begin_run(p)?
     let results: Vec<CaseResult> = []
     let passed: u64 = 0
@@ -332,6 +338,14 @@ fn persistent_mixed_run(p: Project, tools: BrowserTools, saved: MixedSuite) -> u
     let total = results.len()
     let report = SuiteResult { success:total>0 && passed==total,total,passed,failed:total-passed,results,error:if total==0 {"Empty suite"} else {""},junitPath:"junit.xml" }
     finish_run(run,saved.name,move report)?
+}
+
+fn persistent_run(p: Project, name: str, paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } fails { ProjectError } {
+    emit_manifest(run_api_manifest(p,name,paths)?)?
+}
+
+fn persistent_mixed_run(p: Project, tools: BrowserTools, saved: MixedSuite) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Env, http.Client } fails { ProjectError } {
+    emit_manifest(run_mixed_manifest(p,tools,saved)?)?
 }
 
 fn report_consistent(r: SuiteResult) -> bool {
@@ -379,11 +393,11 @@ fn list_history(p: Project) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectE
 }
 
 fn is_project_command(cmd: str) -> bool {
-    cmd == "init" || cmd == "run" || cmd == "suite:create" || cmd == "suite:create-mixed" || cmd == "suite:run" || cmd == "suite:list" || cmd == "history" || cmd == "show" || cmd == "browser:run" || cmd == "--help"
+    cmd == "init" || cmd == "run" || cmd == "suite:create" || cmd == "suite:create-mixed" || cmd == "suite:run" || cmd == "suite:list" || cmd == "history" || cmd == "show" || cmd == "browser:run" || cmd == "mcp:serve" || cmd == "--help"
 }
 
 fn project_usage() needs { std.sys.Stdio } fails { ProjectError } {
-    emit("GhostRun Blood $VERSION (experimental)\ninit PROJECT\nrun PROJECT [FLOW_JSON ...]\nsuite:create PROJECT NAME FLOW_JSON ...\nsuite:create-mixed PROJECT NAME api:FLOW_JSON browser:FLOW_JSON ...\nsuite:run PROJECT NAME [NODE_ABS BRIDGE_ABS]\nsuite:list PROJECT\nbrowser:run PROJECT NODE_ABS BRIDGE_ABS [FLOW_JSON ...]\nhistory PROJECT\nshow PROJECT RUN_ID\nAll flow paths are project-relative. Existing files and runs are never replaced.")?
+    emit("GhostRun Blood $VERSION (experimental)\ninit PROJECT\nrun PROJECT [FLOW_JSON ...]\nsuite:create PROJECT NAME FLOW_JSON ...\nsuite:create-mixed PROJECT NAME api:FLOW_JSON browser:FLOW_JSON ...\nsuite:run PROJECT NAME [NODE_ABS BRIDGE_ABS]\nsuite:list PROJECT\nbrowser:run PROJECT NODE_ABS BRIDGE_ABS [FLOW_JSON ...]\nmcp:serve PROJECT [NODE_ABS BRIDGE_ABS]\nhistory PROJECT\nshow PROJECT RUN_ID\nAll flow paths are project-relative. Existing files and runs are never replaced.")?
 }
 
 fn project_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.sys.Process, std.sys.Env } fails { ProjectError } {
@@ -392,6 +406,10 @@ fn project_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys
     if args.len() < 2 { fail ProjectError.Invalid { detail: "Project path required; use --help" } }
     if cmd == "init" && args.len() == 2 { init_project(args[1])?; return 0 }
     let p = open_project(args[1])?
+    if cmd == "mcp:serve" && (args.len() == 2 || args.len() == 4) {
+        let tools: Option<BrowserTools> = if args.len() == 4 { .Some(BrowserTools { node:trusted_program(args[2])?,bridge:trusted_program(args[3])? }) } else { .None }
+        return mcp_serve(p,tools)?
+    }
     if cmd == "browser:run" && args.len() >= 4 {
         let tools = BrowserTools { node: trusted_program(args[2])?, bridge: trusted_program(args[3])? }
         return persistent_browser_run(p, tools, args[4..args.len()])?

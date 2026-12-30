@@ -1,4 +1,4 @@
-# GhostRun Blood experiment (0.0.7)
+# GhostRun Blood experiment (0.0.8)
 
 **Research prototype, not a replacement for GhostRun.** The existing CLI, npm package, browser automation, and release workflow stay unchanged. This is an isolated Linux x86-64 native API runner pinned to Blood 0.0.26. The compiler is pre-alpha and its HTTPS/TLS/crypto are unaudited. No production traffic, credentials or HTTPS are supported here.
 
@@ -97,6 +97,20 @@ Typed case entries are validated before saving (no execution). A v2 named suite 
 
 Cases execute in order; a failing case skips its own later steps but does not prevent other independent cases. The aggregate is green only when every case succeeds. JSON and JUnit share the same ordered cases; screenshots use the 1-based case index (e.g. `browser-2.png` for the second case), even when API cases precede browser cases. Timestamped separate runs, evidence verification, and exclusive append-only storage are shared across legacy and mixed modes. The present adapter launches a fresh browser per browser case; warm pooling, cross-case state and parallel execution are future work.
 
+## Deterministic agents and CI (0.0.8)
+
+For Paperclip or any process runner, invoke `ghostrun-blood suite:run PROJECT NAME` (add explicitly trusted Node/bridge paths for mixed suites). Exit 0 means every case passed, 1 means failed/empty, 2 means invalid usage or evidence I/O. JSON on stdout supplies the run ID, and the persisted JUnit and manifest can be inspected with `show`. No model or API key is needed.
+
+A local stdio MCP endpoint exposes the same persisted outcome through the [MCP 2025-11-25 legacy lifecycle](https://modelcontextprotocol.io/specification/2025-11-25):
+
+```json
+{"mcpServers":{"ghostrun-blood":{"command":"/absolute/path/to/ghostrun-blood","args":["mcp:serve","/absolute/path/to/project"]}}}
+```
+
+To enable mixed suites, append the explicit trusted absolute Node and Playwright bridge paths at startup. Three tools: `ghostrun_list_suites`, `ghostrun_run_suite` (registered `name` only), `ghostrun_get_run` (valid `runId` only). The server binds one project on launch; tool calls cannot change its root, executable, target URLs or flow contents. The returned summary includes actual run ID, counts and relative JUnit path. Run failures (including empty suites) set `isError: true` and `success: false`; reading a failed historical record can succeed but its persisted verdict remains false. No model calls, external connections, arbitrary shell, suite editing, resource or prompt capabilities. Only synthetic local fixtures are supported. Requests are newline-framed and limited to 64 KiB; invalid, oversized or incomplete input never becomes execution. Requests run serially; asynchronous cancellation, modern stateless MCP, remote transport and authentication are not implemented. Use process exit if a caller needs to interrupt and treat interrupted evidence as incomplete.
+
+The verification harness runs a real native server with live synthetic API cases and the pinned official MCP SDK (test-only dependency, not needed to run the binary). Mixed browser suites also run via MCP in Chromium CI. Paperclip's own application is not installed or verified by this harness.
+
 ## Build and validate
 
 Install Clang 16+ and the [Blood 0.0.26 official release](https://github.com/anomalyco/blood/releases/tag/v0.0.26). Verify the release archive's SHA-256 and keep the compiler and its included standard library together. No system-wide installation is required. From this experimental directory:
@@ -108,7 +122,7 @@ blood check
 blood test
 blood lint
 blood build -o ghostrun_blood
-./ghostrun_blood --version     # 0.0.7
+./ghostrun_blood --version     # 0.0.8
 python3 verify.py ./ghostrun_blood
 python3 verify_project.py ./ghostrun_blood
 ```

@@ -130,5 +130,5 @@ fn persistent_browser_run(p: Project, tools: BrowserTools, paths: [str]) -> u8 n
     }
     let total = results.len()
     let report = SuiteResult { success: total>0 && passed==total, total, passed, failed:total-passed, results, error:if total==0 {"Empty suite"} else {""}, junitPath:"junit.xml" }
-    finish_run(run,"browser",move report)?
+    emit_manifest(finish_run(run,"browser",move report)?)?
 }

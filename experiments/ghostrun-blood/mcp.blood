@@ -1,0 +1,127 @@
+namespace ghostrun_blood
+
+// Experimental local stdio MCP 2025-11-25 legacy lifecycle. One fixed project;
+// only named suites and persisted evidence, no filesystem browsing, AI or shell access.
+const MCP_VERSION: str = "2025-11-25"
+const MCP_LIST: str = r#"{"tools":[{"name":"ghostrun_list_suites","description":"List registered suites in the configured local project.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},{"name":"ghostrun_run_suite","description":"Execute an already registered suite against its trusted synthetic loopback fixtures; return the actual persisted verdict. No AI calls.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},{"name":"ghostrun_get_run","description":"Read the verified persisted verdict for a run ID.","inputSchema":{"type":"object","properties":{"runId":{"type":"string"}},"required":["runId"],"additionalProperties":false}}]}"#
+
+@derive(Copy)
+struct McpSession { state: u8 = 0 }
+
+fn rpc_error(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+fn rpc_result(id: str, result: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+fn tool_result(id: str, payload: str, failed: bool) -> str {
+    let err = if failed {"true"} else {"false"}
+    let json = "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(payload)}}],\"structuredContent\":$payload,\"isError\":$err}"
+    rpc_result(id,json)
+}
+
+fn tool_failure(id: str, why: str) -> str {
+    tool_result(id,"{\"success\":false,\"error\":${std.json.encode(why)}}",true)
+}
+
+fn run_summary(m: RunManifest) -> str {
+    let verdict = if m.report.success {"true"} else {"false"}
+    let path = ".ghostrun-blood/runs/${m.runId}/junit.xml"
+    "{\"success\":$verdict,\"runId\":${std.json.encode(m.runId)},\"suiteName\":${std.json.encode(m.suiteName)},\"total\":${m.report.total},\"passed\":${m.report.passed},\"failed\":${m.report.failed},\"junitPath\":${std.json.encode(path)}}"
+}
+
+fn mcp_run_saved(p: Project, tools: Option<BrowserTools>, name: str) -> RunManifest needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, http.Client } fails { ProjectError } {
+    let schema = suite_schema(p,name)?
+    if schema == 1 {
+        let saved = load_suite(p,name)?
+        return run_api_manifest(p,saved.name,saved.flows.view_of())?
+    }
+    let saved = load_mixed_suite(p,name)?
+    if tools is .Some(t) { return run_mixed_manifest(p,t,saved)? }
+    fail ProjectError.Invalid { detail: "Configure trusted browser tools at server startup to run mixed suites" }
+}
+
+fn mcp_tool(p: Project, tools: Option<BrowserTools>, id: str, params: std.json.Value) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, http.Client } {
+    if !keys_ok(params,["name","arguments","_meta"]) { return rpc_error(id,-32602,"Invalid tool parameters") }
+    let name = string(params,"name")
+    let args = if has_key(params,"arguments") { field(params,"arguments") } else { std.json.object().finish() }
+    if name == "ghostrun_list_suites" {
+        if !keys_ok(args,[]) { return tool_failure(id,"Expected empty arguments") }
+        let suites = suite_list_json(p) ?? return tool_failure(id,"Cannot read validated suite manifests")
+        if suites.len() > 1024*1024 { return tool_failure(id,"Suite list too large") }
+        return tool_result(id,"{\"suites\":$suites}",false)
+    }
+    if name == "ghostrun_run_suite" {
+        if !keys_ok(args,["name"]) || !safe_name(string(args,"name")) { return tool_failure(id,"Expected a registered suite name") }
+        let result = mcp_run_saved(p,tools,string(args,"name")) ?? return tool_failure(id,"Suite unavailable, invalid, runtime not configured, or evidence write failed")
+        return tool_result(id,run_summary(result),!result.report.success)
+    }
+    if name == "ghostrun_get_run" {
+        if !keys_ok(args,["runId"]) || !run_id_ok(string(args,"runId")) { return tool_failure(id,"Expected a valid run ID") }
+        let result = read_run(p,string(args,"runId")) ?? return tool_failure(id,"Run unavailable, incomplete, or invalid")
+        // A failed run is a successfully read record; keep the outcome in success.
+        return tool_result(id,run_summary(result),false)
+    }
+    rpc_error(id,-32602,"Unknown tool")
+}
+
+fn mcp_handle(p: Project, tools: Option<BrowserTools>, mut session: McpSession, line: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, http.Client } {
+    let msg = std.json.Value.parse(line) ?? return rpc_error("null",-32700,"Parse error")
+    if !keys_ok(msg,["jsonrpc","id","method","params"]) || string(msg,"jsonrpc") != "2.0" || !field(msg,"method").is_str() { return rpc_error("null",-32600,"Invalid request") }
+    let method = string(msg,"method")
+    let params = field(msg,"params")
+    if !has_key(msg,"id") {
+        // Notifications never execute tools and never produce replies.
+        if method == "notifications/initialized" && session.state == 1 { session.state = 2 }
+        return ""
+    }
+    let raw_id = field(msg,"id")
+    if !(raw_id.is_str() || raw_id.as_i64().is_some()) || raw_id.encode().len() > 1024 { return rpc_error("null",-32600,"Invalid request ID") }
+    let id = raw_id.encode()
+    if method == "initialize" {
+        if session.state != 0 { return rpc_error(id,-32600,"Already initialized") }
+        if !keys_ok(params,["protocolVersion","capabilities","clientInfo","_meta"]) || string(params,"protocolVersion").is_empty() || !field(params,"capabilities").is_object() || !field(params,"clientInfo").is_object() { return rpc_error(id,-32602,"Invalid initialization") }
+        session.state = 1
+        let version = MCP_VERSION
+        return rpc_result(id,"{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"ghostrun-blood\",\"version\":${std.json.encode(VERSION)}}}")
+    }
+    if method == "server/discover" { return rpc_error(id,-32601,"Legacy MCP lifecycle only") }
+    if method == "ping" { return rpc_result(id,"{}") }
+    if session.state != 2 { return rpc_error(id,-32000,"Initialize and notify before tools") }
+    if method == "tools/list" {
+        if !params.is_null() && !keys_ok(params,["_meta"]) { return rpc_error(id,-32602,"Invalid list parameters") }
+        return rpc_result(id,MCP_LIST)
+    }
+    if method == "tools/call" { return mcp_tool(p,tools,id,params) }
+    rpc_error(id,-32601,"Method not found")
+}
+
+fn mcp_serve(p: Project, tools: Option<BrowserTools>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Env, http.Client } fails { ProjectError } {
+    let session = McpSession {}
+    let line = std.bytes.Bytes.new()
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let count = std.sys.Stdio.read_in_max(mut chunk,4096) ?? fail ProjectError.Invalid { detail: "Cannot read MCP stdin" }
+        if count == 0 {
+            // Incomplete final frame is never parsed as a request.
+            if line.len() != 0 { return 2 }
+            return 0
+        }
+        for b in chunk.view_of() {
+            if b == 10u8 {
+                let text = line.to_str() ?? ""
+                let reply = mcp_handle(p,tools,mut session,text)
+                if !reply.is_empty() { emit(reply)? }
+                line.clear()
+            } else {
+                if line.len() >= 64*1024 {
+                    emit(rpc_error("null",-32600,"Request frame too large"))?
+                    return 2
+                }
+                line.push_byte(b)
+            }
+        }
+    }
+}

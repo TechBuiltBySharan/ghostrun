@@ -58,14 +58,14 @@ def invoke(*a,code=0,env=None):
 
 def run(flow,code,adapter=bridge,env=None):
     m=invoke('browser:run',project,node,adapter,flow,code=code,env=env)
-    assert m['version']=='0.0.7' and m['suiteName']=='browser' and m['report']['success'] is (code==0)
+    assert m['version']=='0.0.8' and m['suiteName']=='browser' and m['report']['success'] is (code==0)
     assert invoke('show',project,m['runId'])==m
     xml=ET.parse(store/'runs'/m['runId']/'junit.xml').getroot();assert int(xml.attrib['failures'])==int(code!=0)
     return m
 
 def mixed_run(name,code,adapter=bridge,env=None,counts=None):
     m=invoke('suite:run',project,name,node,adapter,code=code,env=env)
-    assert m['version']=='0.0.7' and m['suiteName']==name and m['report']['success'] is (code==0)
+    assert m['version']=='0.0.8' and m['suiteName']==name and m['report']['success'] is (code==0)
     assert invoke('show',project,m['runId'])==m
     xml=ET.parse(store/'runs'/m['runId']/'junit.xml').getroot()
     if counts:
@@ -73,6 +73,24 @@ def mixed_run(name,code,adapter=bridge,env=None,counts=None):
         assert (int(xml.attrib['tests']),int(xml.attrib['failures']))==(counts[0],counts[2])
     assert [x.attrib['name'] for x in xml.findall('testcase')]==[x['name'] for x in m['report']['results']]
     return m
+
+def mcp_mixed(name, expected, env=None, configured=True):
+    reqs=[{'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'mixed-fixture','version':'1'}}},
+          {'jsonrpc':'2.0','method':'notifications/initialized'},
+          {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'ghostrun_run_suite','arguments':{'name':name}}}]
+    ar=[str(binary),'mcp:serve',str(project)]
+    if configured:ar.extend([str(node),str(bridge)])
+    proc=subprocess.run(ar,input=''.join(json.dumps(x)+'\n' for x in reqs),capture_output=True,text=True,env=env,timeout=95)
+    assert proc.returncode==0,(proc.stdout,proc.stderr)
+    replies=[json.loads(x) for x in proc.stdout.splitlines()]
+    assert [x['id'] for x in replies]==[1,2]
+    result=replies[1]['result'];summary=result['structuredContent']
+    assert result['isError'] is not expected and summary['success'] is expected
+    if configured:
+        saved=invoke('show',project,summary['runId'])
+        assert saved['report']['success'] is expected
+        assert (project/summary['junitPath']).is_file()
+    return summary
 
 try:
     invoke('init',project);good=write('good.json',fixture('Browser good'));bad=write('bad.json',fixture('Browser deliberate fail',True))
@@ -117,6 +135,12 @@ try:
     assert [r['name'] for r in m['report']['results']]==['API first','Browser good','API last']
     assert [r['passed'] for r in m['report']['results']]==[True,False,True] and requests[before:]==['/api-first','/api-last']
     print('PASS missing browser records one failure and preserves independent API cases')
+    before=len(requests);summary=mcp_mixed('combined',False,configured=False)
+    assert 'runId' not in summary and len(requests)==before
+    before=len(requests);summary=mcp_mixed('combined',False,env=missing_env)
+    assert (summary['total'],summary['passed'],summary['failed'])==(3,2,1) and requests[before:]==['/api-first','/api-last']
+    print('PASS MCP mixed suite requires configured runtime and fails on missing browser')
+
     before=len(requests)
     m=mixed_run('combined',1,adapter=fake,counts=(3,2,1))
     assert 'status/evidence mismatch' in m['report']['results'][1]['error'] and requests[before:]==['/api-first','/api-last']
@@ -154,6 +178,12 @@ try:
         before=len(requests);m=mixed_run('bad-api',1,counts=(2,1,1))
         assert [x['passed'] for x in m['report']['results']]==[False,True] and requests[before]=='/api-fail' and '/index' in requests[before+1:]
         print('PASS real mixed API failure retains independent passing browser case')
+        summary=mcp_mixed('combined',True)
+        assert (summary['total'],summary['passed'],summary['failed'])==(3,3,0)
+        summary=mcp_mixed('bad-browser',False)
+        assert (summary['total'],summary['passed'],summary['failed'])==(3,2,1)
+        print('PASS actual MCP mixed browser pass and fail verdicts')
+
 
     rows=invoke('history',project);assert rows and all(r['status'] in ('passed','failed') for r in rows)
     print('Browser run evidence retained at',base)

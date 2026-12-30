@@ -13,7 +13,8 @@ Track [issue #61](https://github.com/TechBuiltBySharan/ghostrun/issues/61). Keep
 | 0.0.4 | Browser adapter first slice | Reuse Playwright with explicit local fixture, navigate/click/fill/assert, browser failure and screenshot evidence, browser absent/timeout fails; no auto-heal in CI. |
 | 0.0.7 | Mixed named suites | Typed API/browser cases, repeatable one-report suite, stable screenshot indexing, legacy compatibility and failed independent case aggregation. |
 | Next | Browser driver contract | Compare real equivalent browser workloads before adding alternatives; verify cross-browser portability. |
-| Next | Usable integrations | CLI job artifacts and MCP/store bridge for deterministic Paperclip runs; clear security boundary, no model calls by default. |
+| 0.0.8 | Deterministic process/MCP integration | Fixed project, registered suite tools and verified run summary; native legacy MCP stdio, actual passing/failing/empty fixture and official SDK test; no model. |
+| Next | Integrations and protocol maturity | Paperclip in actual installation, modern MCP lifecycle and cancellation; no paid API usage required for deterministic checks. |
 | Release candidate | Installable product | Clean Linux, Windows and macOS runs; reliable installation, documented constraints, package integrity and security audit; measure comparable features and persistent work. |
 | Release | Approve separately | No stable/npm/GitHub release until explicit owner decision after tested release candidate. |
 
