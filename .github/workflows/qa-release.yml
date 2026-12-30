@@ -1,0 +1,53 @@
+name: Installed-package release QA
+
+on:
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    name: Installed QA (Node ${{ matrix.node }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22.14.0, 24.x]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install unsupported Node for rejection test
+        uses: actions/setup-node@v5
+        with:
+          node-version: 20.x
+      - name: Save exact Node 20 executable
+        run: echo "GHOSTRUN_QA_NODE20=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Install locked build dependencies
+        run: npm ci --engine-strict
+      - name: Install pinned Playwright Chromium
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Install QA observation tools
+        run: sudo apt-get update && sudo apt-get install -y strace tesseract-ocr
+      - name: Provision synthetic TLS and local read-only MySQL
+        run: bash scripts/provision-release-mysql-fixtures.sh
+      - name: Audit locked dependency graph
+        run: npm audit
+      - name: Test actual installed package (checks A–G)
+        run: npm run qa:release
+      - name: Upload installed-package QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-release-${{ matrix.node }}
+          path: qa-release-artifacts/**
+          if-no-files-found: error

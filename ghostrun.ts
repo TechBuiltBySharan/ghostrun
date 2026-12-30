@@ -14,6 +14,7 @@ import * as readline from 'readline';
 import { createHash, randomBytes, randomUUID as uuidv4 } from 'crypto';
 import { dashboardSecurityHeaders, evaluateDashboardRequest } from './dashboard-security';
 import { parseVariableArguments, parseEnvVariables, mergeRunVariables, interpolateVariables, interpolateDeep, VariableRedactor, UnresolvedVariableError, isSensitiveVariable, graphNeedsPrivateEvidence, safeEmailDifference } from './packages/security/src/run-variables';
+import { bounded, stepTimeout, captureDownload, assertCsv } from './browser-data-actions';
 import { assertPageScriptAllowed } from './packages/security/src/page-script-policy';
 import { MysqlConfigError, isMysqlLoopbackUrl, prepareMysqlConnection, type MysqlAccessOptions } from './mysql-readonly';
 import { DatabaseManager, AmbiguousFlowError } from './packages/database/src/manager';
@@ -1201,6 +1202,7 @@ interface ExecutionContext {
   variables: Record<string, string>;
   redactor?: VariableRedactor;
   lastResponse?: ApiResponse;
+  capturedCsv?: string;
   environmentName?: string;
   profileAuth?: {
     type: 'basic' | 'bearer';
@@ -2860,7 +2862,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
 
   vars = vars ?? globalVars;
   const projectConfig = readConfig();
-  const noAi = process.argv.includes('--no-ai');
+  const noAi = process.argv.includes('--no-ai') || !process.argv.includes('--ai');
   const aiCiPolicy = projectConfig.policies?.allowAiInCi || 'summary-only';
   const allowAiSummary = !noAi && opts?.allowAiSummary !== false && (!opts?.ci || aiCiPolicy !== 'off');
   const allowAiRepair = !noAi && (!opts?.ci || aiCiPolicy === 'on');
@@ -3019,9 +3021,9 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
   ]);
   const hasBrowserActions = actionNodes.some(n => !API_ONLY_ACTIONS.has(n.action as string));
   const privateEvidence = graphNeedsPrivateEvidence(actionNodes, runVars) || graphNeedsPrivateEvidence([{ url: startUrl }], runVars) || !!resolvedProfileAuth || !!profileSessionLoadName;
-  const captureScreenshots = !privateEvidence && !process.argv.includes('--no-screenshots');
+  const captureScreenshots = !process.argv.includes('--no-screenshots');
   if (hasBrowserActions && privateEvidence) {
-    log(chalk.gray('  Visual evidence omitted: this run may contain secret data.'));
+    log(chalk.gray('  Visual screenshots privacy-masked; trace/video omitted for secret-bearing runs.'));
     if (baselineMode) {
       const message = 'Visual baseline unavailable for a secret-bearing run';
       db.updateRun(run.id, { status: 'failed', completedAt: new Date(), duration: Date.now() - runStart, errorMessage: message });
@@ -3082,6 +3084,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
     pixelmatch = (await import('pixelmatch')).default;
   } catch { /* optional */ }
 
+  const pendingEvidence: Promise<void>[] = [];
   for (const node of actionNodes) {
     redactor.rememberReferences(node, runVars);
     const label = redact((node.label as string) || node.action as string || "Step " + stepNum), action = node.action as string;
@@ -3119,14 +3122,17 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
       const duration = Date.now() - t;
 
       const isApiAction = API_ONLY_ACTIONS.has(action);
-      if (!isApiAction && page && captureScreenshots) {
-        const screenshot = await page.screenshot();
-        const sp = path.join(screenshotsDir, `step-${stepNum}.png`);
+      const currentStep = stepNum;
+      db.updateStep(step.id, { status: 'passed', duration });
+      const saveVisual = async () => {
+      const screenshot = !isApiAction && page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName).catch(() => undefined) : undefined;
+      if (screenshot && captureScreenshots) {
+        const sp = path.join(screenshotsDir, `step-${currentStep}.png`);
         fs.writeFileSync(sp, screenshot);
 
         // Visual baseline diff
         let diffPercent: number | undefined;
-        const baseline = db.getBaseline(flow!.id, stepNum);
+        const baseline = db.getBaseline(flow!.id, currentStep);
         if (baseline && PNG && pixelmatch && fs.existsSync(baseline.screenshot_path)) {
           try {
             const img1 = PNG.sync.read(fs.readFileSync(baseline.screenshot_path));
@@ -3150,16 +3156,16 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
             flowName: flow!.name,
             runId: run.id,
             nodeId: String(node.id || ''),
-            stepNumber: stepNum,
+            stepNumber: currentStep,
             action,
             currentValue: `${diffPercent}%`,
             proposedValue: `Re-capture baseline: ghostrun baseline:set ${flow!.name}`,
             errorMessage: `[DIFF:${diffPercent}%]`,
-            rationale: `Visual regression on step ${stepNum}: ${diffPercent}% pixel diff exceeds threshold ${visualThreshold}%. Update baseline after intentional UI change with baseline:set.`,
+            rationale: `Visual regression on step ${currentStep}: ${diffPercent}% pixel diff exceeds threshold ${visualThreshold}%. Update baseline after intentional UI change with baseline:set.`,
           });
           if (proposal) log(chalk.yellow(`      ~ visual repair proposal: ${proposal.id.slice(0, 8)}`));
           if (baselineMode) {
-            throw new Error(`Visual regression ${diffPercent}% > ${visualThreshold}% on step ${stepNum}`);
+            throw new Error(`Visual regression ${diffPercent}% > ${visualThreshold}% on step ${currentStep}`);
           }
         }
 
@@ -3167,9 +3173,10 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
         if (diffPercent !== undefined && diffPercent > visualThreshold && !baselineMode) {
           db.updateStep(step.id, { errorMessage: `[DIFF:${diffPercent}%]` });
         }
-      } else {
-        db.updateStep(step.id, { status: 'passed', duration });
       }
+      };
+      if (baselineMode) await saveVisual();
+      else pendingEvidence.push(saveVisual().catch(() => {}));
       log(chalk.green(`      ✓ passed`) + chalk.gray(` (${duration}ms)`));
 
       // Handle extract action — save extracted data
@@ -3240,8 +3247,8 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
       }
 
       try {
-        if (page && captureScreenshots) {
-          const screenshot = await page.screenshot();
+        const screenshot = page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName).catch(() => undefined) : undefined;
+        if (screenshot && captureScreenshots) {
           const sp = path.join(screenshotsDir, `step-${stepNum}-FAILED.png`);
           fs.writeFileSync(sp, screenshot);
           db.updateStep(step.id, { status: 'failed', duration, errorMessage, screenshotPath: sp });
@@ -3278,6 +3285,8 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
     }
     stepNum++;
   }
+
+  await Promise.all(pendingEvidence);
 
   if (opts?.sessionSave && browserCtx) {
     try {
@@ -3374,6 +3383,30 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
   }
   console.log();
   return { passed: !failed, runId: run.id, duration: totalDuration, extractedData, error: failedStepInfo?.errorMessage, scrapeDiagnostics };
+}
+
+// Evidence capture is unchanged by the screenshot output preference. Mask
+// editable fields and opaque media, then mask text matching emails or known
+// runtime secrets. Profile/session auth may expose unknown credentials, so fail
+// closed to a fully masked viewport for only those runs.
+async function captureMaskedScreenshot(page: import('playwright').Page, redactor: VariableRedactor, unknownAuth: boolean): Promise<Buffer> {
+  const mask = [page.locator('input,textarea,select,[contenteditable],canvas,svg,img,image,iframe,video,object,embed'), page.getByText(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/)];
+  for (const secret of redactor.screenshotSecrets()) {
+    if (secret) mask.push(page.getByText(secret,{exact:false}));
+  }
+  // Pseudo-elements and CSS images can contain generated secret text/pixels.
+  // Playwright's screenshot-only style is removed after capture, not a live
+  // mutation of application data.
+  const screenshot = await page.screenshot({mask, maskColor:'#1f2937', timeout:3000,
+    style:'*::before,*::after { visibility:hidden !important; } * { background-image:none !important; list-style-image:none !important; }'});
+  if (!unknownAuth) return screenshot;
+  const { PNG } = await import('pngjs');
+  const image = PNG.sync.read(screenshot);
+  const safe = new PNG({width:image.width,height:image.height});
+  for(let i=0;i<safe.data.length;i+=4) {
+    safe.data[i]=31; safe.data[i+1]=41; safe.data[i+2]=55; safe.data[i+3]=255;
+  }
+  return PNG.sync.write(safe);
 }
 
 async function executeAction(page: import('playwright').Page | null, action: string, node: Record<string, unknown>, ctx?: ExecutionContext, runId?: string, stepNumber?: number) {
@@ -3549,18 +3582,20 @@ async function executeAction(page: import('playwright').Page | null, action: str
     case 'wait:condition': {
       const expression = node.value;
       assertPageScriptAllowed(readSingleConfig(PROJECT_CONFIG_PATH).policies?.allowPageScripts === true, expression, 'wait:condition');
-      const timeout = Number(node.timeoutMs ?? 10000);
-      if (!Number.isInteger(timeout) || timeout < 1 || timeout > 30000) {
-        throw new Error('wait:condition: timeoutMs must be an integer between 1 and 30000');
+      const timeout = stepTimeout(node.timeoutMs, action);
+      const deadline = Date.now() + timeout;
+      while (Date.now() < deadline) {
+        let result: unknown;
+        try {
+          result = await bounded(p.evaluate(expression), Math.max(1, deadline-Date.now()), 'condition evaluation timed out');
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error('wait:condition evaluation failed: '+(/content security policy|unsafe-eval|CSP/i.test(message) ? 'blocked by page CSP' : message));
+        }
+        if (result) return;
+        await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(0, deadline-Date.now()))));
       }
-      // Repeatedly evaluate a trusted side-effect-free expression, not the assertion.
-      // The wait times out instead of passing on an absent asynchronous result.
-      try {
-        await p.waitForFunction(expression, undefined, { timeout });
-      } catch {
-        throw new Error('wait:condition failed: page condition did not become truthy within ' + timeout + ' ms (or evaluation failed)');
-      }
-      break;
+      throw new Error('wait:condition failed: page condition did not become truthy within '+timeout+' ms');
     }
 
     case 'wait:url': {
@@ -3585,9 +3620,20 @@ async function executeAction(page: import('playwright').Page | null, action: str
       const script = node.value;
       assertPageScriptAllowed(readSingleConfig(PROJECT_CONFIG_PATH).policies?.allowPageScripts === true, script);
       // Preserve legacy script-body semantics for explicitly trusted flows.
-      await p.evaluate(new Function(script) as () => unknown);
+      const timeout = stepTimeout(node.timeoutMs, action);
+      await bounded(p.evaluate(new Function(script) as () => unknown), timeout, 'eval timed out awaiting completion');
       break;
     }
+
+    case 'capture:download':
+      if (!ctx) throw new Error('capture:download requires execution context');
+      ctx.capturedCsv = undefined;
+      ctx.capturedCsv = await captureDownload(p, node.selector as string, stepTimeout(node.timeoutMs, action));
+      break;
+
+    case 'assert:csv':
+      assertCsv(ctx?.capturedCsv, node.headers, node.rows);
+      break;
 
     case 'iframe:enter': {
       // Switch context into an iframe — selector = iframe selector
@@ -4043,7 +4089,7 @@ async function runFlow(id: string, vars?: Record<string, string>): Promise<{ pas
   const thresholdRaw = parseFlagValue(process.argv, '--baseline-threshold');
   const visualThreshold = thresholdRaw ? parseFloat(thresholdRaw) : undefined;
   const config = readConfig();
-  const allowAiSummary = !process.argv.includes('--no-ai') && (!ciMode || (config.policies?.allowAiInCi || 'summary-only') !== 'off');
+  const allowAiSummary = process.argv.includes('--ai') && !process.argv.includes('--no-ai') && (!ciMode || (config.policies?.allowAiInCi || 'summary-only') !== 'off');
 
   if (!jsonOutput) { printLogo(); divider(); }
   let flow: ReturnType<DatabaseManager['resolveFlow']>;
@@ -7608,42 +7654,10 @@ function applySelectorRepairProposal(id: string, mode: 'interactive' | 'auto' = 
   return applyRepairProposal(id, mode);
 }
 
-function autoApplySelectorRepairProposal(proposal: RepairProposal, context: { ci?: boolean; profile: GhostrunProfile | null; startUrl?: string; currentSelector?: string | null }): { applied: boolean; reason?: string } {
-  const config = readConfig();
-  const interactionMode = getInteractionMode();
-  if (!config.policies?.allowAutoRepairApply) {
-    return { applied: false, reason: 'config disallows auto-apply' };
-  }
-  if (interactionMode !== 'auto') {
-    return { applied: false, reason: 'interaction mode is assist' };
-  }
-  if (context.ci) {
-    return { applied: false, reason: 'CI mode forbids flow mutation' };
-  }
-  if (isProductionLike(context.profile, context.startUrl)) {
-    return { applied: false, reason: 'production-like targets require review' };
-  }
-  if (!proposal.flowId || !proposal.nodeId || !proposal.proposedSelector) {
-    return { applied: false, reason: 'proposal is incomplete' };
-  }
-  if (context.currentSelector && proposal.currentSelector && context.currentSelector !== proposal.currentSelector) {
-    return { applied: false, reason: 'flow selector changed after proposal creation' };
-  }
-
-  const attemptCount = getSelectorRepairAttemptCount({ flowId: proposal.flowId, nodeId: proposal.nodeId });
-  const maxAttempts = config.policies?.maxRepairAttemptsPerRun ?? 2;
-  if (attemptCount >= maxAttempts) {
-    return { applied: false, reason: `selector repair attempt limit reached (${maxAttempts})` };
-  }
-
-  const repeatCount = getRecentFailureRepeatCount(proposal.flowId, proposal.errorMessage || '');
-  const maxRepeats = config.policies?.maxSameFailureRepeats ?? 2;
-  if (repeatCount >= maxRepeats) {
-    return { applied: false, reason: `same failure repeat limit reached (${maxRepeats})` };
-  }
-
-  const result = applySelectorRepairProposal(proposal.id, 'auto');
-  return result.ok ? { applied: true } : { applied: false, reason: result.message };
+function autoApplySelectorRepairProposal(_proposal: RepairProposal, context: { ci?: boolean; profile: GhostrunProfile | null; startUrl?: string; currentSelector?: string | null }): { applied: boolean; reason?: string } {
+  // Test execution is immutable, even when a legacy project opted in to
+  // automatic repair. A proposal can be reviewed and applied explicitly.
+  return { applied: false, reason: context.ci ? 'CI mode forbids flow mutation' : 'Execution never mutates flows; review the repair proposal' };
 }
 
 async function runRepairApply(id: string) {
@@ -8768,7 +8782,7 @@ async function runSuiteRun(name: string, vars?: Record<string, string>) {
   const output = parseFlagValue(process.argv, '--output');
   const jsonOutput = output === 'json';
   const reporter = parseFlagValue(process.argv, '--reporter');
-  const allowAiSummary = !process.argv.includes('--no-ai') && (!ci || (readConfig().policies?.allowAiInCi || 'summary-only') !== 'off');
+  const allowAiSummary = process.argv.includes('--ai') && !process.argv.includes('--no-ai') && (!ci || (readConfig().policies?.allowAiInCi || 'summary-only') !== 'off');
   const started = Date.now();
   const suiteRunId = uuidv4();
   const suite = db.findSuiteByNameOrId(name);
@@ -11873,6 +11887,29 @@ async function runServicesCommand(subArgs: string[]) {
 
 class CliUsageError extends Error {}
 
+function validateRunFlags(command: string, argv: string[]): void {
+  if (command !== 'run' && command !== 'suite:run') return;
+  const bool = new Set(['--ci','--ai','--no-ai','--visible','--video','--trace','--baseline','--no-screenshots','--help','-h', ...(command === 'suite:run' ? ['--parallel'] : [])]);
+  const values = new Set(['--var','--profile','--account','--output','--reporter','--baseline-threshold', ...(command === 'run' ? ['--report'] : [])]);
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (bool.has(flag)) continue;
+    if (values.has(flag)) {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        if (flag === '--report' && command === 'run') continue; // legacy shorthand
+        throw new CliUsageError('Missing value for ' + flag);
+      }
+      i++;
+      continue;
+    }
+    // Do not include arbitrary user input in diagnostic text.
+    if (flag.startsWith('-')) throw new CliUsageError('Unknown flag: ' + (/^--?[A-Za-z][A-Za-z0-9_-]*$/.test(flag) ? flag : '<invalid>'));
+    throw new CliUsageError('Unexpected argument to ' + command);
+  }
+}
+
+
 async function main() {
 
   if (!cmd) {
@@ -11889,6 +11926,8 @@ async function main() {
     console.log(pkg.version);
     process.exit(0);
   }
+
+  validateRunFlags(cmd, args.slice(2));
 
   const subHelpRequested = cmd !== 'help' && cmd !== '--help' && cmd !== '-h' &&
     args.slice(1).some(a => a === '--help' || a === '-h');
@@ -11908,11 +11947,12 @@ async function main() {
     console.log(`  ${C('run <id|name> [--var k=v]')}${G('Execute a flow headlessly')}`);
     console.log(`  ${C('run <id> --visible')}${G('Run with visible browser window')}`);
     console.log(`  ${C('run <id> --ci')}${G('CI-safe run (no implicit healing)')}`);
-    console.log(`  ${C('run <id> --no-ai')}${G('Disable model calls for execution and repair')}`);
+    console.log(`  ${C('run <id> --no-ai')}${G('Disable model calls (default)')}`);
+    console.log(`  ${C('run <id> --ai')}${G('Opt into AI failure analysis; proposals only')}`);
     console.log(`  ${C('run <id> --output json')}${G('JSON output with extracted data')}`);
     console.log(`  ${C('run <id> --report html')}${G('Run flow + save HTML report')}`);
     console.log(`  ${C('run <id> --reporter junit')}${G('Save JUnit XML report after run')}`);
-    console.log(`  ${C('run <id> --no-screenshots')}${G('Disable step screenshots (private flows always omit them)')}`);
+    console.log(`  ${C('run <id> --no-screenshots')}${G('Disable persisted step screenshots')}`);
     console.log(`  ${C('run <id> --video')}${G('Record video of the run')}`);
     console.log(`  ${C('run <id> --trace')}${G('Record Playwright trace for inspection')}`);
     console.log(`  ${C('run <id> --baseline')}${G('Fail on visual regression vs baselines')}`);

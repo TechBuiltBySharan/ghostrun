@@ -154,7 +154,9 @@ Flags are passed after the command and flow ID/name.
 | Flag | Applies To | Description | Example |
 |------|-----------|-------------|---------|
 | `--ci` | `run`, `suite:run` | CI-safe mode: forbids automatic repair application; honors `policies.allowAiInCi` | `ghostrun run login-flow --ci` |
-| `--no-ai` | `run`, `suite:run` | Disable model calls for execution, failure summaries and repair suggestions (combine with `--ci` for immutable tests) | `ghostrun suite:run smoke --ci --no-ai` |
+| `--no-ai` | `run`, `suite:run` | Disable model calls, overriding opt-in (deterministic default) | `ghostrun suite:run smoke --ci --no-ai` |
+| `--ai` | `run`, `suite:run` | Explicitly opt in to model failure summaries/repair suggestions, still subject to CI policy; never auto-apply repairs | `ghostrun run login-flow --ai` |
+| `--no-screenshots` | `run`, `suite:run` | Do not persist step screenshots; verdicts are independent of visual evidence | `ghostrun run login-flow --no-screenshots` |
 | `--visible` | `run` | Run the browser in visible (non-headless) mode for debugging | `ghostrun run login-flow --visible` |
 | `--output json` | `run`, `monitor`, `scrape` | Output results as JSON (suppresses human-readable output) | `ghostrun run login-flow --output json` |
 | `--reporter junit` | `run`, `suite:run` | Write a JUnit XML report to `.ghostrun/reports/junit-<run-id>.xml` after the run | `ghostrun run login-flow --reporter junit` |
@@ -447,7 +449,7 @@ The example below shows supported action types. The `eval` action is disabled un
 | `wait` | `selector` | — | Waits for element to be visible |
 | `wait:text` | `value` | — | Waits for text to appear in page body |
 | `wait:url` | `value` | — | Waits until current URL contains `value` |
-| `wait:condition` | `value` (JavaScript expression) | `timeoutMs` (default 10000, 1–30000) | Waits for a truthy page condition; requires trusted project page-script opt-in |
+| `wait:condition` | `value` (JavaScript expression) | `timeoutMs` (default 10000, 1–30000) | Polls a truthy page condition from Node, works with strict CSP; requires trusted project page-script opt-in |
 | `wait:ms` | `value` (ms) | — | Fixed pause; maximum 30000 ms |
 | `reload` | — | — | Reloads the page |
 | `back` | — | — | Browser back |
@@ -468,7 +470,9 @@ The example below shows supported action types. The `eval` action is disabled un
 | `cookie:set` | `value` | — | `value` = `"name=val;domain=example.com"` |
 | `cookie:clear` | — | — | Clears all cookies |
 | `storage:set` | `value` | — | `value` = `"key=value"`, sets `localStorage` |
-| `eval` | `value` | — | Executes JavaScript on the page; disabled by default in all modes unless the trusted project explicitly opts in |
+| `eval` | `value` (script body) | `timeoutMs` (default 10000, 1–30000) | Executes JavaScript and awaits a returned Promise; requires trusted project opt-in |
+| `capture:download` | `selector` | `timeoutMs` (default 10000, 1–30000) | Clicks the export control, waits for the download or CSV Blob, stores payload in memory for this run (4 MiB limit) |
+| `assert:csv` | `headers` (string array), `rows` (array of string arrays) | — | Checks exact ordered headers, row count, column counts and field values; mismatch shows row/column/character index only |
 | `iframe:enter` | `selector` | — | Switches action context into an iframe |
 | `iframe:exit` | — | — | Returns to main frame context |
 | `http:request` | `method`, `url` | `headers`, `body`, `auth` | Makes an HTTP request outside the browser |
@@ -602,7 +606,18 @@ For asynchronous exports, install the capture hook, trigger the action, then wai
 { "id": "wait-export", "type": "action", "action": "wait:condition", "value": "typeof window.csvPayload === 'string'", "timeoutMs": 5000 }
 ```
 
-An `eval` script body can also return a Promise (e.g. `return blob.text().then(text => { window.csvPayload = text; });`); GhostRun waits for that Promise. A callback started without returning its Promise is not awaited automatically. Do not rely on screenshots or fixed pauses. `--no-screenshots` disables step screenshots; privacy suppression always takes precedence. A timeout or comparison mismatch fails the flow (exit 1); masked email comparisons report a zero-based first difference index when two distinct email operands are present. Duplicate names in `run` exit 2 and list the IDs.
+An `eval` script body can also return a Promise (e.g. `return blob.text().then(text => { window.csvPayload = text; });`); GhostRun awaits that Promise up to `timeoutMs` (default 10000, bounded at 30000). A callback started without returning its Promise is not awaited automatically. `wait:condition` polls evaluated expressions from Node rather than page-side dynamic compilation: a strict CSP does not require unsafe-eval. A condition that throws reports an evaluation failure, not a false timeout. Do not rely on screenshots or fixed pauses.
+
+Use built-in data checks whenever possible. The following two actions need no page-script policy, wait for the export event or CSV Blob, then compare all five fields across every row. Exact matching is case-sensitive, including order and empty values. No payload is persisted as run evidence.
+
+```json
+{ "id": "export", "type": "action", "action": "capture:download", "selector": "#export", "timeoutMs": 5000 }
+```
+```json
+{ "id": "verify", "type": "action", "action": "assert:csv", "headers": ["Name", "Email", "City", "Role", "Status"], "rows": [["Alex", "alex@example.test", "Mysuru", "Guest", "Ready"]] }
+```
+
+A timeout or mismatch fails the flow (exit 1). A CSV field mismatch gives zero-based row (0 = header), column, and first differing character index without either value. Known emails and secrets in screenshot evidence are masked; editable fields and opaque media are masked, and authentication evidence that cannot be safely understood is conservatively masked. Secret-bearing video/trace remain suppressed. `--no-screenshots` disables persisted step screenshots, not deterministic synchronization. Duplicate flow names and unknown execution flags exit 2. Runs save repair proposals only: explicitly review and apply a proposal if appropriate; the stored flow never changes as a side effect of execution.
  Prefer built-in assertions/actions for normal tests, and never run against production credentials. With no opt-in, an `eval` action fails the flow (exit 1); `ghostrun audit` warns about enabled page scripts.
 
 ---

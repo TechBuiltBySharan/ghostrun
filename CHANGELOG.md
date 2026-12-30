@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2.0.0-alpha.22] — 2026-12-30 (release candidate)
+
+### Fixed
+- Poll trusted page conditions from Node using CSP-compatible evaluation. Errors distinguish expression failure or CSP blocking from a genuine timeout (A5).
+- Await a returned page-eval Promise within the step's timeout (A4). Added built-in download capture and exact CSV assertions to avoid arbitrary page scripts or incidental screenshot delays (A2/A3).
+- Mask screenshot evidence instead of omitting every email-bearing flow. Secret-bearing traces and videos remain suppressed; evidence that cannot be safely redacted is masked conservatively (A/D3).
+- Unknown execution flags fail with exit code 2. Deterministic execution never auto-applies repairs, and model calls require explicit `--ai` opt-in; `--no-ai` overrides it (B6/C2/F4).
+
+### Release gate
+- `npm run qa:release` builds/installs the real tarball in a fresh consumer and checks strict CSP, repeated CSV success/failure, browser failure paths, CLI/MCP, redaction, dashboard and MySQL TLS on pinned Chromium. Node 22.14 and 24 must both pass, with Markdown and JUnit evidence. Release CI publishes the exact tested Node 24 tarball, not a rebuilt candidate.
+
 ## [2.0.0-alpha.21] — 2026-12-30
 
 - Add trusted `wait:condition` with a bounded timeout for asynchronous page results. Return a Promise from `eval` to await its completion; never use screenshot capture as a synchronization mechanism.
@@ -35,7 +46,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - Remote read-only MySQL staging checks now require explicit trusted-project opt-in, exact configured certificate DNS hostnames and verified TLS identity with a trusted CA (PEM file, Amazon RDS CA bundle, or default system trust). No plaintext fallback; default query timeout 5 seconds and session row limit 1,000. Check SHOW GRANTS FOR CURRENT_USER() and refuse any non-SELECT/USAGE grant with MYSQL_NOT_READ_ONLY. Require a separately provisioned SELECT-only staging account and a read-only session. Production is unsupported. Existing alpha.19 local synthetic fixture mode remains unchanged.
 
-This is a candidate changelog, not a published release or production-readiness certification.
+The alpha.20 prerelease was published; it is not a production-readiness certification.
 
 ## [2.0.0-alpha.19] — 2026-12-30
 
