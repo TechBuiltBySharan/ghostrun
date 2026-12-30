@@ -98,7 +98,7 @@ def invoke(paths, expected, counts, request_count=None):
 
 try:
     version = subprocess.run([str(binary), '--version'], capture_output=True, text=True, timeout=15)
-    assert version.returncode == 0 and version.stdout.strip() == '0.0.3', version.stdout
+    assert version.returncode == 0 and version.stdout.strip() == '0.0.4', version.stdout
     good = write('good', flow('Healthy', 200))
     wrong = write('wrong', flow('Wrong <&> "status"', 201))
     no = write('missing', flow('Expected not found', 404, origin + '/missing'))

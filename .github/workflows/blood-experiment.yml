@@ -39,7 +39,16 @@ jobs:
           blood test
           blood lint
           blood build -o ghostrun_blood
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+      - name: Install pinned browser adapter and Chromium
+        working-directory: experiments/ghostrun-blood/browser
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
       - name: Run isolated native CLI tests
         run: |
           python3 verify.py ./ghostrun_blood
           python3 verify_project.py ./ghostrun_blood
+          python3 verify_browser.py ./ghostrun_blood

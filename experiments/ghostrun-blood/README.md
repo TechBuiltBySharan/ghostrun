@@ -1,4 +1,4 @@
-# GhostRun Blood experiment (0.0.3)
+# GhostRun Blood experiment (0.0.4)
 
 **Research prototype, not a replacement for GhostRun.** The existing CLI, npm package, browser automation, and release workflow stay unchanged. This is an isolated Linux x86-64 native API runner pinned to Blood 0.0.26. The compiler is pre-alpha and its HTTPS/TLS/crypto are unaudited. No production traffic, credentials or HTTPS are supported here.
 
@@ -40,6 +40,25 @@ Successful completion is based on exit status and persisted evidence, not mere p
 
 Try the real CLI with the [example](examples/smoke.flow.json). Start the local fixture (`python3 -m http.server 8765 --bind 127.0.0.1 --directory examples`) from the experiment directory, then use a separate new project directory with the example JSON copied to `smoke.flow.json`. Run `ghostrun-blood init .`, `ghostrun-blood suite:create . smoke smoke.flow.json`, `ghostrun-blood suite:run . smoke`, `ghostrun-blood history .`. Stop the fixture when finished.
 
+## Browser adapter (experimental 0.0.4)
+
+The Blood CLI owns flow validation, command execution, project history, and JSON/JUnit. A **pinned Playwright 1.61.1 Node 22+ adapter** owns browser interaction. Only literal, synthetic `http://127.0.0.1:<port>/...` flows are supported; no credentials, real sites, persistent sessions, model calls, downloads, repairs or arbitrary scripts. Use an explicit trusted local Node executable and this repo's adapter script; do not pass an untrusted executable or bridge. The canonical plan is bounded and passed as one argv token (not shell execution), so **never put secrets in fill values or any browser nodes**. Child environment is allowlisted for runtime/browser locating; no API keys inherited intentionally.
+
+```sh
+cd browser
+npm ci
+npx playwright install chromium
+cd ..
+# PROJECT and FLOW_JSON follow the project-relative conventions above.
+./ghostrun_blood browser:run PROJECT /absolute/path/to/node /absolute/path/to/browser/bridge.mjs FLOW_JSON
+```
+
+Supported browser steps: `navigate` (url), `click` (selector), `fill` (selector + value), `assert:text` (visible text), `assert:element` (visible selector), `assert:title` and `assert:url` (literal substring). 2–24 ordered steps; first navigation and final assertion required, complete same linear edges or no edges. All navigation targets must share one literal loopback origin. The adapter blocks other HTTP origins, all redirects, WebSockets, service workers and extra popups. No selector healing. This scope is a QA guard, not a security sandbox for hostile web content; the fixture must be trusted, and production sites are not supported.
+
+Browser runs share the native project history. A failure skips later steps, and a local page screenshot (when successfully captured) is written exclusively under that run as a PNG; no screenshot is required if browser startup failed. The native runner checks adapter exit, ordered IDs/statuses and any reported PNG. Missing browser, malformed evidence, timeouts and cross-origin requests fail closed. API `run`/`suite:run` behavior remains separate, and old v0.0.3 histories remain readable.
+
+Run `python3 verify_browser.py ./ghostrun_blood` with Chromium installed for the real UI fixture. `--contract-only` tests invalid inputs, invalid adapter responses and actual missing-browser failures without downloading Chromium; it does **not** test real interactions.
+
 ## Build and validate
 
 Install Clang 16+ and the [Blood 0.0.26 official release](https://github.com/anomalyco/blood/releases/tag/v0.0.26). Verify the release archive's SHA-256 and keep the compiler and its included standard library together. No system-wide installation is required. From this experimental directory:
@@ -51,7 +70,7 @@ blood check
 blood test
 blood lint
 blood build -o ghostrun_blood
-./ghostrun_blood --version     # 0.0.3
+./ghostrun_blood --version     # 0.0.4
 python3 verify.py ./ghostrun_blood
 python3 verify_project.py ./ghostrun_blood
 ```
@@ -66,7 +85,7 @@ This tests comparable pass/fail/empty and multi-step fixture outcomes and compar
 
 ## Explicitly not supported yet
 
-Arbitrary graph traversal or branching, profiles/secrets, auth, headers, request bodies, cookies, non-GET methods, arbitrary URLs, HTTPS, template variables/extractors, parallel runs, browser actions, recording, repairs, MCP, SQLite database persistence (project-native append-only evidence is supported), load testing, screenshots, Windows/macOS validation. Never use experimental output as a real production QA gate. Future work: persistence and richer HTTP semantics with equivalent evidence, audited transport before broadening network support, a Playwright bridge, and cross-platform builds. No npm tag or release is created from this experiment.
+Arbitrary graph traversal or branching, profiles/secrets, auth, headers, request bodies, cookies, non-GET methods, arbitrary URLs, HTTPS, template variables/extractors, parallel runs, full browser parity, recording, repairs, MCP, SQLite database persistence (project-native append-only evidence is supported), load testing, screenshots, Windows/macOS validation. Never use experimental output as a real production QA gate. Future work: persistence and richer HTTP semantics with equivalent evidence, audited transport before broadening network support, a Playwright bridge, and cross-platform builds. No npm tag or release is created from this experiment.
 
 See [v0.0.2 multi-step benchmark](BENCHMARK-v0.0.2.md) for measured results and limitations.
 

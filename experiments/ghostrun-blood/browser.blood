@@ -1,0 +1,146 @@
+namespace ghostrun_blood
+
+@derive(std.Json)
+struct BrowserStep { id: str, kind: str, url: str = "", selector: str = "", value: str = "" }
+@derive(std.Json)
+struct BrowserPlan { name: str, origin: str, steps: Vec<BrowserStep> }
+struct BrowserTools { node: str, bridge: str }
+
+fn browser_value(node: std.json.Value, field_name: str, required_nonempty: bool) -> str fails { InvalidFlow } {
+    let val = unique_field(node, field_name)?.as_str() ?? fail InvalidFlow.Invalid
+    if (required_nonempty && val.is_empty()) || val.len() > 2048 || val.contains("{{") { fail InvalidFlow.Invalid }
+    val
+}
+
+fn browser_plan(text: str) -> BrowserPlan fails { InvalidFlow } {
+    if text.len() > 1024 * 1024 { fail InvalidFlow.Invalid }
+    let raw = std.json.Value.parse(text) ?? fail InvalidFlow.Invalid
+    if !keys_ok(raw, ["version", "exportedAt", "flow"]) { fail InvalidFlow.Invalid }
+    let flow = field(raw, "flow")
+    if !keys_ok(flow, ["name", "description", "appUrl", "graph"]) || !field(flow, "appUrl").is_null() { fail InvalidFlow.Invalid }
+    let name = string(flow, "name")
+    if name.is_empty() || name.len() > 512 { fail InvalidFlow.Invalid }
+    let graph = field(flow, "graph")
+    if !keys_ok(graph, ["nodes", "edges"]) { fail InvalidFlow.Invalid }
+    let nodes = field(graph, "nodes")
+    if !nodes.is_array() || nodes.len() < 2 || nodes.len() > 24 { fail InvalidFlow.Invalid }
+    let steps: Vec<BrowserStep> = []
+    let ids: Vec<str> = []
+    let origin: str = ""
+    for i in 0u64..nodes.len() {
+        let node = nodes.at(i) ?? fail InvalidFlow.Invalid
+        let id = string(node, "id")
+        let kind = string(node, "action")
+        if id.is_empty() || id.len() > 256 || ids.contains(id) || string(node, "type") != "action" || (i == 0 && kind != "navigate") { fail InvalidFlow.Invalid }
+        ids.push(id.clone())
+        if kind == "navigate" {
+            if !keys_ok(node, ["id","type","action","url","label"]) { fail InvalidFlow.Invalid }
+            let url = browser_value(node, "url", true)?
+            if !loopback_url(url) { fail InvalidFlow.Invalid }
+            let slash = url.find_from("/", 17) ?? fail InvalidFlow.Invalid
+            let selected_origin = url[0..slash].clone()
+            if origin.is_empty() { origin = selected_origin.clone() }
+            if selected_origin != origin { fail InvalidFlow.Invalid }
+            steps.push(BrowserStep { id, kind, url })
+        } else if kind == "click" || kind == "assert:element" {
+            if !keys_ok(node, ["id","type","action","selector","label"]) { fail InvalidFlow.Invalid }
+            steps.push(BrowserStep { id, kind, selector: browser_value(node,"selector",true)? })
+        } else if kind == "fill" {
+            if !keys_ok(node, ["id","type","action","selector","value","label"]) { fail InvalidFlow.Invalid }
+            steps.push(BrowserStep { id, kind, selector: browser_value(node,"selector",true)?, value: browser_value(node,"value",false)? })
+        } else if kind == "assert:text" || kind == "assert:title" || kind == "assert:url" {
+            if !keys_ok(node, ["id","type","action","value","label"]) { fail InvalidFlow.Invalid }
+            steps.push(BrowserStep { id, kind, value: browser_value(node,"value",true)? })
+        } else { fail InvalidFlow.Invalid }
+    }
+    if !steps[steps.len()-1].kind.starts_with("assert:") || !edges_ok(field(graph,"edges"),ids.view_of()) { fail InvalidFlow.Invalid }
+    let plan = BrowserPlan { name, origin, steps }
+    // Canonical plan is passed as one argv token, never a shell command. Bound its size.
+    if std.json.encode(plan).len() > 16 * 1024 { fail InvalidFlow.Invalid }
+    plan
+}
+
+fn trusted_program(path: str) -> str needs { std.sys.Fs } fails { ProjectError } {
+    if !path.starts_with("/") { fail ProjectError.Invalid { detail: "Explicit absolute path to trusted Node/bridge required (Linux experiment)" } }
+    let resolved = std.sys.Fs.resolve(path) ?? fail ProjectError.Invalid { detail: "Cannot resolve trusted executable or bridge" }
+    let info = std.sys.Fs.stat(resolved) ?? fail ProjectError.Invalid { detail: "Trusted executable or bridge missing" }
+    if info.kind != .File { fail ProjectError.Invalid { detail: "Trusted executable or bridge not a file" } }
+    resolved
+}
+
+fn screenshot_ok(path: str) -> bool needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 5*1024*1024) ?? return false
+    let bytes = data.view_of()
+    bytes.len() > 8 && bytes[0] == 137u8 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' && bytes[4] == 13u8 && bytes[5] == 10u8 && bytes[6] == 26u8 && bytes[7] == 10u8
+}
+
+fn bridge_result_valid(plan: BrowserPlan, result: CaseResult, code: u8) -> bool {
+    if result.name != plan.name || result.steps.len() != plan.steps.len() || (code == 0) != result.passed || (code != 0 && code != 1) { return false }
+    let failed: bool = false
+    for i in 0u64..result.steps.len() {
+        let step = result.steps[i]
+        if step.id != plan.steps[i].id || step.action != plan.steps[i].kind || step.index != i+1 || step.httpStatus != 0 { return false }
+        if failed {
+            if step.status != "skipped" { return false }
+        } else if step.status == "failed" {
+            if step.error.is_empty() { return false }
+            failed = true
+        } else if step.status != "passed" || !step.error.is_empty() { return false }
+    }
+    result.passed == !failed && result.error.is_empty() == !failed
+}
+
+fn browser_run_file(p: Project, tools: BrowserTools, relative: str, dir: str, index: u64) -> CaseResult needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let path = flow_path(p,relative) ?? return case_fail(relative,"Unsafe or missing browser flow")
+    let text = read_private(path,1024*1024) ?? return case_fail(relative,"Cannot read bounded browser flow")
+    let plan = browser_plan(text) ?? return case_fail(relative,"Invalid or unsupported local browser flow")
+    let leaf: str = "browser-$index.png"
+    let screenshot = std.path.join(dir,leaf)
+    let cmd = std.sys.command(tools.node)
+    std.sys.arg(mut cmd,tools.bridge)
+    std.sys.arg(mut cmd,std.json.encode(plan))
+    std.sys.arg(mut cmd,screenshot)
+    std.sys.timeout(mut cmd,60_000_000_000)
+    // Inherit only non-secret runtime/browser location settings, not arbitrary provider/API keys.
+    let environment: Vec<str> = []
+    for key in ["PATH","HOME","TMPDIR","TMP","TEMP","XDG_CACHE_HOME","PLAYWRIGHT_BROWSERS_PATH","USERPROFILE","SystemRoot"] {
+        if std.sys.Env.var(key) is .Some(value) { environment.push("$key=$value") }
+    }
+    cmd.env = .Some(environment)
+    let output = std.sys.Process.run_status(cmd) ?? return case_fail(plan.name,"Browser bridge could not launch or timed out")
+    let code = match output.status { .Code { code } => code, _ => return case_fail(plan.name,"Browser bridge terminated unexpectedly") }
+    if output.stdout.len() > 128*1024 { return case_fail(plan.name,"Browser bridge output too large") }
+    let result = std.json.decode<CaseResult>(output.stdout) ?? return case_fail(plan.name,"Browser bridge returned invalid evidence")
+    if !bridge_result_valid(plan,result,code) { return case_fail(plan.name,"Browser bridge status/evidence mismatch") }
+    if !result.screenshot.is_empty() {
+        if result.passed || result.screenshot != leaf || !screenshot_ok(screenshot) { return case_fail(plan.name,"Browser screenshot evidence invalid") }
+    }
+    result
+}
+
+fn persistent_browser_run(p: Project, tools: BrowserTools, paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { ProjectError } {
+    if !valid_flow_list(paths) { fail ProjectError.Invalid { detail: "Expected distinct project-relative browser flows" } }
+    let now = std.time.wall_ns()
+    if now <= 0 { fail ProjectError.Invalid { detail: "System clock invalid" } }
+    let start = now.to_u64()/1_000_000
+    let random = std.sys.Random.bytes(16) ?? fail ProjectError.Invalid { detail: "OS randomness unavailable" }
+    let id: str = "r$start-${std.enc.hex_str(random.view_of())}"
+    let dir = run_dir(p,id)?
+    create_private_dir(dir)?
+    write_private_new(std.path.join(dir,"started"),"$id\n")?
+    let results: Vec<CaseResult> = []
+    let passed: u64 = 0
+    for i in 0u64..paths.len() {
+        let result = browser_run_file(p,tools,paths[i],dir,i+1)
+        if result.passed { passed += 1 }
+        results.push(move result)
+    }
+    let total = results.len()
+    let report = SuiteResult { success: total>0 && passed==total, total, passed, failed:total-passed, results, error:if total==0 {"Empty suite"} else {""}, junitPath:"junit.xml" }
+    let manifest = RunManifest { schemaVersion:1,version:VERSION,runId:id.clone(),suiteName:"browser",startedAtMs:start,report }
+    write_private_new(std.path.join(dir,"junit.xml"),junit(manifest.report))?
+    write_private_new(std.path.join(dir,"manifest.json"),"${std.json.encode(manifest)}\n")?
+    write_private_new(std.path.join(dir,"complete"),"$id\n")?
+    emit(std.json.encode(manifest))?
+    if manifest.report.success {0} else {1}
+}

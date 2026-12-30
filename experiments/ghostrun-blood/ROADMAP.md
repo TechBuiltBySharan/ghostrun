@@ -6,9 +6,9 @@ Track [issue #61](https://github.com/TechBuiltBySharan/ghostrun/issues/61). Keep
 | --- | --- | --- |
 | 0.0.1 | Native API proof | Real passing/wrong/empty JUnit; clean CI. Done. |
 | 0.0.2 | Ordered multiple requests and typed assertions | Fail-fast with skipped-step evidence; same pass/fail result on alpha.18 fixture. Done. |
-| 0.0.3 | Local project CLI, named repeatable suites, private run history | Existing config/evidence never overwritten, same run readable after exit, concurrent IDs distinct; incomplete history never green. |
+| 0.0.3 | Local project CLI, named repeatable suites, private run history | Existing config/evidence never overwritten, same run readable after exit, concurrent IDs distinct; incomplete history never green. Done. |
 | Next | Broader API semantics and safer transport | Methods, bounded bodies/headers, extraction/variables and explicit profiles verified against synthetic fixtures; no credentials or production traffic on unaudited Blood TLS. HTTPS via vetted transport only. |
-| Next | Browser adapter | Reuse Playwright with explicit local fixture, navigate/click/fill/assert, browser failure and screenshot evidence, browser absent/timeout fails; no auto-heal in CI. |
+| 0.0.4 | Browser adapter first slice | Reuse Playwright with explicit local fixture, navigate/click/fill/assert, browser failure and screenshot evidence, browser absent/timeout fails; no auto-heal in CI. |
 | Next | Usable integrations | CLI job artifacts and MCP/store bridge for deterministic Paperclip runs; clear security boundary, no model calls by default. |
 | Release candidate | Installable product | Clean Linux, Windows and macOS runs; reliable installation, documented constraints, package integrity and security audit; measure comparable features and persistent work. |
 | Release | Approve separately | No stable/npm/GitHub release until explicit owner decision after tested release candidate. |

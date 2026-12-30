@@ -20,6 +20,7 @@ struct CaseResult {
     error: str,
     durationMs: u64,
     steps: Vec<StepResult>,
+    screenshot: str = "",
 }
 
 @derive(std.Json)
