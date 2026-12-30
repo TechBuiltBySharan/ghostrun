@@ -1,6 +1,6 @@
 # GhostRun — Guide for AI Agents
 
-**Version:** 2.0.0-alpha.6  
+**Version:** 2.0.0-alpha.18 (prerelease; pin for deterministic CI)
 **Audience:** Claude, Cursor, Copilot, and any MCP-capable assistant operating GhostRun for a SaaS team.
 
 GhostRun is a **local-first QA agent**: record browser/API flows, run them against staging with shared credentials, publish CI artifacts, and investigate failures — without a cloud account.
@@ -446,7 +446,7 @@ Standards: [docs/reporting-standards.md](docs/reporting-standards.md)
 - Multi-repo dashboard (each repo is isolated)
 - Package still monolith CLI (executor packages exist but CLI is primary)
 
-**Verdict:** Ready as a **staging QA agent** for typical SaaS (form login, OTP bypass, CRUD flows, API checks, RLS assertions, CI gates). Treat **2.0.0-alpha.3** as alpha — pin version, run `ghostrun doctor` after upgrades.
+**Verdict:** Ready as a **staging QA agent** for typical SaaS (form login, OTP bypass, CRUD flows, API checks, RLS assertions, CI gates). Treat **2.0.0-alpha.18** as alpha — pin version, run `ghostrun doctor` after upgrades.
 
 ---
 

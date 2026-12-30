@@ -29,12 +29,18 @@ Record browser flows once, replay them in CI, monitor staging, and let AI assist
 
 ## Install
 
+**For the 2.0 QA pilot, pin the published prerelease** (the stable npm `latest` tag is still 1.3.0). For repeatable installs in your own disposable test or staging project, use Node.js 20:
+
 ```bash
-npm install -g ghostrun-cli
-cd your-saas-app-repo
-ghostrun          # interactive setup — .ghostrun/ + staging profile
-ghostrun audit      # scan for secret leaks before commit
+npm install --save-dev --save-exact ghostrun-cli@2.0.0-alpha.18
+npx --no-install ghostrun --version   # Must report 2.0.0-alpha.18
+npx --no-install ghostrun             # interactive .ghostrun/ setup
+npx --no-install ghostrun audit
 ```
+
+For a global CLI (used in the examples below), run `npm install -g ghostrun-cli@2.0.0-alpha.18`. For project-local installations, prefix the examples with `npx --no-install`. The moving prerelease tag is `npm install -g ghostrun-cli@next`; pin an exact version for CI or shared use. Plain `npm install -g ghostrun-cli` installs stable 1.3.0, which does not support the 2.0 suite commands in this README. This is an alpha pilot, not a promotion of the stable tag. The alpha.18 native SQLite dependency may require a C/C++ build toolchain on Node 22/24; do not assume a prebuilt native binding. For browser flows, install the browser matching the locked Playwright dependency.
+
+Use staging or local trusted data only during the pilot. The published alpha.18 dashboard is **not** the hardened source dashboard described in [docs/security.md](docs/security.md); do not launch or expose that published dashboard for shared use. Prefer the deterministic CLI until the dashboard hardening is included in a separately verified release.
 
 ## Quick Start
 

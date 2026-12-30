@@ -10,7 +10,9 @@ import chalk from 'chalk';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
-import { createHash, randomUUID as uuidv4 } from 'crypto';
+import { createHash, randomBytes, randomUUID as uuidv4 } from 'crypto';
+import { dashboardSecurityHeaders, evaluateDashboardRequest } from './dashboard-security';
+import { assertPageScriptAllowed } from './packages/security/src/page-script-policy';
 import { DatabaseManager } from './packages/database/src/manager';
 import {
   escapeHtml,
@@ -109,6 +111,7 @@ interface GhostrunConfig {
   };
   policies?: {
     allowAutoRepairApply?: boolean;
+    allowPageScripts?: boolean;
     allowAiInCi?: AiCiPolicy;
     requireApprovalForFlowMutation?: boolean;
     requireApprovalForSecretUse?: boolean;
@@ -326,6 +329,7 @@ function defaultConfig(): GhostrunConfig {
     },
     policies: {
       allowAutoRepairApply: false,
+      allowPageScripts: false,
       allowAiInCi: 'summary-only',
       requireApprovalForFlowMutation: true,
       requireApprovalForSecretUse: true,
@@ -3167,7 +3171,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
         }
       }
 
-      if (page) {
+      if (page && action !== 'eval') {
         const extraProposal = await createFailureRepairProposal({
           action,
           errorMessage,
@@ -3509,9 +3513,9 @@ async function executeAction(page: import('playwright').Page | null, action: str
     }
 
     case 'eval': {
-      // Execute arbitrary JavaScript on the page — value = JS expression
-      const script = node.value as string;
-      if (!script) throw new Error('eval: value must be a JavaScript expression');
+      const script = node.value;
+      assertPageScriptAllowed(readSingleConfig(PROJECT_CONFIG_PATH).policies?.allowPageScripts === true, script);
+      // Preserve legacy script-body semantics for explicitly trusted flows.
       await p.evaluate(new Function(script) as () => unknown);
       break;
     }
@@ -5599,6 +5603,8 @@ async function runServeDashboard(port: number) {
 
   const logBus = new EventEmitter();
   logBus.setMaxListeners(100);
+  const dashboardToken = randomBytes(32).toString('hex');
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('Invalid dashboard port');
 
   // Active run SSE subscribers: flowId → Set<response>
   const sseClients = new Set<any>();
@@ -6025,7 +6031,7 @@ async function runServeDashboard(port: number) {
         <div class="log-header">
           <div class="log-dot" id="log-dot"></div>
           <span class="log-title" id="log-status">Idle</span>
-          <span class="log-clear" onclick="clearLog()">clear</span>
+          <span class="log-clear" id="log-clear">clear</span>
         </div>
         <div class="log-body" id="log-body"><div class="log-line" style="color:var(--dim)">— waiting for a run —</div></div>
       </div>
@@ -6053,7 +6059,7 @@ async function runServeDashboard(port: number) {
       <div style="display:flex;gap:10px;padding:14px;align-items:center;flex-wrap:wrap;">
         <select id="command-select" class="chat-input" style="max-width:220px;"></select>
         <input id="command-args" class="chat-input" placeholder="optional args, e.g. flow-id --output json" />
-        <button id="command-run" class="chat-send" onclick="runCommand()">Run</button>
+        <button id="command-run" class="chat-send">Run</button>
       </div>
       <pre id="command-output" class="log-body" style="height:180px;white-space:pre-wrap;">Select a command and run it.</pre>
     </div>
@@ -6076,13 +6082,18 @@ async function runServeDashboard(port: number) {
       </div>
       <div class="chat-input-row">
         <input class="chat-input" id="chat-input" placeholder="Ask anything about your flows..." />
-        <button class="chat-send" id="chat-send" onclick="sendChat()">Send</button>
+        <button class="chat-send" id="chat-send">Send</button>
       </div>
     </div>
   </div>
 </div>
 
-<script>
+<script nonce="__GHOSTRUN_DASHBOARD_NONCE__">
+const DASHBOARD_TOKEN = '${dashboardToken}';
+function html(value) {
+  const chars = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(value ?? '').replace(/[&<>"']/g, character => chars[character]);
+}
 // ─── Tab switching ───────────────────────────────────────────────
 document.querySelectorAll('.tab').forEach(t => {
   t.addEventListener('click', () => {
@@ -6111,10 +6122,10 @@ async function loadFlows() {
 function renderStats(stats) {
   const el = document.getElementById('stats-row');
   el.innerHTML = \`
-    <div class="stat-card"><div class="stat-label">Total Flows</div><div class="stat-value cyan">\${stats.flows}</div></div>
-    <div class="stat-card"><div class="stat-label">Total Runs</div><div class="stat-value">\${stats.runs}</div></div>
-    <div class="stat-card"><div class="stat-label">Passed</div><div class="stat-value green">\${stats.passed}</div></div>
-    <div class="stat-card"><div class="stat-label">Failed</div><div class="stat-value red">\${stats.failed}</div></div>
+    <div class="stat-card"><div class="stat-label">Total Flows</div><div class="stat-value cyan">\${Number(stats.flows) || 0}</div></div>
+    <div class="stat-card"><div class="stat-label">Total Runs</div><div class="stat-value">\${Number(stats.runs) || 0}</div></div>
+    <div class="stat-card"><div class="stat-label">Passed</div><div class="stat-value green">\${Number(stats.passed) || 0}</div></div>
+    <div class="stat-card"><div class="stat-label">Failed</div><div class="stat-value red">\${Number(stats.failed) || 0}</div></div>
   \`;
 }
 
@@ -6127,18 +6138,26 @@ function renderFlows(flows) {
   }
   tbody.innerHTML = flows.map(f => \`
     <tr>
-      <td><span class="flow-name">\${f.name}</span></td>
-      <td><span class="flow-steps">\${f.steps} steps</span></td>
-      <td><span style="color:var(--dim);font-size:12px">\${f.lastRun ? timeAgo(f.lastRun) : '—'}</span></td>
-      <td id="status-\${f.id}">\${f.lastStatus ? badgeHtml(f.lastStatus) : '<span style="color:var(--dim)">—</span>'}</td>
+      <td><span class="flow-name">\${html(f.name)}</span></td>
+      <td><span class="flow-steps">\${Number(f.steps) || 0} steps</span></td>
+      <td><span style="color:var(--dim);font-size:12px">\${f.lastRun ? html(timeAgo(f.lastRun)) : '—'}</span></td>
+      <td id="status-\${html(f.id)}">\${f.lastStatus ? badgeHtml(f.lastStatus) : '<span style="color:var(--dim)">—</span>'}</td>
       <td>
         <div class="flow-actions">
-          <button class="btn btn-run" id="run-btn-\${f.id}" onclick="runFlow('\${f.id}','\${f.name}')">▶ Run</button>
-          <button class="btn btn-delete" onclick="deleteFlow('\${f.id}','\${f.name}')">✕</button>
+          <button class="btn btn-run" id="run-btn-\${html(f.id)}" data-run-flow="\${html(f.id)}">▶ Run</button>
+          <button class="btn btn-delete" data-delete-flow="\${html(f.id)}">✕</button>
         </div>
       </td>
     </tr>
   \`).join('');
+  tbody.querySelectorAll('[data-run-flow]').forEach(button => button.addEventListener('click', () => {
+    const flow = flows.find(item => item.id === button.dataset.runFlow);
+    if (flow) runFlow(flow.id, flow.name);
+  }));
+  tbody.querySelectorAll('[data-delete-flow]').forEach(button => button.addEventListener('click', () => {
+    const flow = flows.find(item => item.id === button.dataset.deleteFlow);
+    if (flow) deleteFlow(flow.id, flow.name);
+  }));
 }
 
 // ─── Commands tab ────────────────────────────────────────────────
@@ -6146,7 +6165,7 @@ async function loadCommands() {
   const r = await fetch('/api/commands');
   const data = await r.json();
   const select = document.getElementById('command-select');
-  select.innerHTML = data.allowed.map(cmd => '<option value="' + cmd + '">' + cmd + '</option>').join('');
+  select.innerHTML = data.allowed.map(cmd => '<option value="' + html(cmd) + '">' + html(cmd) + '</option>').join('');
   renderCommandHistory(data.history);
 }
 
@@ -6159,13 +6178,14 @@ function renderCommandHistory(history) {
   }
   tbody.innerHTML = history.map(item => \`
     <tr>
-      <td>\${item.command} \${(item.args || []).join(' ')}</td>
+      <td>\${html(item.command)} \${html((item.args || []).join(' '))}</td>
       <td>\${badgeHtml(item.status)}</td>
-      <td>\${item.duration ? item.duration + 'ms' : '—'}</td>
-      <td>\${item.startedAt ? timeAgo(item.startedAt) : '—'}</td>
-      <td><button class="btn btn-run" onclick="showCommandOutput('\${item.id}')">Output</button></td>
+      <td>\${item.duration ? Number(item.duration) + 'ms' : '—'}</td>
+      <td>\${item.startedAt ? html(timeAgo(item.startedAt)) : '—'}</td>
+      <td><button class="btn btn-run" data-command-output="\${html(item.id)}">Output</button></td>
     </tr>
   \`).join('');
+  tbody.querySelectorAll('[data-command-output]').forEach(button => button.addEventListener('click', () => showCommandOutput(button.dataset.commandOutput)));
 }
 
 async function runCommand() {
@@ -6177,7 +6197,7 @@ async function runCommand() {
   try {
     const r = await fetch('/api/commands/run', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-ghostrun-dashboard': DASHBOARD_TOKEN },
       body: JSON.stringify({ command, args: argsText ? argsText.split(/\\s+/) : [] })
     });
     const data = await r.json();
@@ -6198,7 +6218,7 @@ function badgeHtml(status) {
   if (status === 'passed') return '<span class="badge badge-pass">✓ passed</span>';
   if (status === 'failed') return '<span class="badge badge-fail">✗ failed</span>';
   if (status === 'running') return '<span class="badge badge-running">⟳ running</span>';
-  return \`<span style="color:var(--dim)">\${status}</span>\`;
+  return \`<span style="color:var(--dim)">\${html(status)}</span>\`;
 }
 
 function timeAgo(iso) {
@@ -6212,8 +6232,10 @@ function timeAgo(iso) {
 }
 
 // ─── Run a flow ──────────────────────────────────────────────────
-let activeRun = null;
+let activeRun = false;
 async function runFlow(id, name) {
+  if (activeRun) return;
+  activeRun = true;
   const btn = document.getElementById('run-btn-' + id);
   const statusEl = document.getElementById('status-' + id);
   if (btn) btn.disabled = true;
@@ -6222,39 +6244,61 @@ async function runFlow(id, name) {
   appendLog('info', '▶ Starting: ' + name);
   document.getElementById('log-dot').classList.add('active');
   document.getElementById('log-status').textContent = 'Running: ' + name;
-
-  const es = new EventSource('/api/run?id=' + id);
-  activeRun = es;
-  es.addEventListener('log', e => {
-    const d = JSON.parse(e.data);
-    appendLog(d.type || 'step', d.message);
-  });
-  es.addEventListener('done', e => {
-    const d = JSON.parse(e.data);
-    appendLog(d.passed ? 'pass' : 'fail',
-      d.passed ? '✓ Flow passed (' + d.duration + 'ms)' : '✗ Flow failed: ' + (d.error || 'unknown'));
-    if (statusEl) statusEl.innerHTML = badgeHtml(d.passed ? 'passed' : 'failed');
-    if (btn) btn.disabled = false;
-    document.getElementById('log-dot').classList.remove('active');
-    document.getElementById('log-status').textContent = d.passed ? '✓ Passed' : '✗ Failed';
-    es.close();
-    activeRun = null;
+  let doneEvent;
+  try {
+    const response = await fetch('/api/run?id=' + encodeURIComponent(id), {
+      method: 'POST',
+      headers: { 'x-ghostrun-dashboard': DASHBOARD_TOKEN },
+    });
+    if (!response.ok || !response.body) throw new Error('Run request refused');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        buffer += decoder.decode(chunk.value || new Uint8Array(), { stream: !chunk.done });
+        let boundary;
+        while ((boundary = buffer.indexOf('\\n\\n')) !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const fields = frame.split('\\n');
+          const event = fields.find(line => line.startsWith('event: '))?.slice(7);
+          const data = fields.find(line => line.startsWith('data: '))?.slice(6);
+          if (!data) continue;
+          const parsed = JSON.parse(data);
+          if (event === 'log') appendLog(parsed.type || 'step', parsed.message);
+          else if (event === 'done') doneEvent = parsed;
+        }
+        if (chunk.done) break;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    if (!doneEvent) throw new Error('Run stream ended before completion');
+    appendLog(doneEvent.passed ? 'pass' : 'fail',
+      doneEvent.passed ? '✓ Flow passed (' + doneEvent.duration + 'ms)' : '✗ Flow failed: ' + (doneEvent.error || 'unknown'));
+    if (statusEl) statusEl.innerHTML = badgeHtml(doneEvent.passed ? 'passed' : 'failed');
+    document.getElementById('log-status').textContent = doneEvent.passed ? '✓ Passed' : '✗ Failed';
     loadFlows();
-  });
-  es.addEventListener('error', () => {
-    appendLog('fail', '✗ Connection lost');
+  } catch (err) {
+    appendLog('fail', '✗ ' + err.message);
+    if (statusEl) statusEl.innerHTML = badgeHtml('failed');
+    document.getElementById('log-status').textContent = 'Error';
+  } finally {
     if (btn) btn.disabled = false;
     document.getElementById('log-dot').classList.remove('active');
-    document.getElementById('log-status').textContent = 'Error';
-    es.close();
-    activeRun = null;
-  });
+    activeRun = false;
+  }
 }
 
 // ─── Delete flow ─────────────────────────────────────────────────
 async function deleteFlow(id, name) {
   if (!confirm('Delete flow "' + name + '"?')) return;
-  await fetch('/api/flows/' + id, { method: 'DELETE' });
+  await fetch('/api/flows/' + encodeURIComponent(id), {
+    method: 'DELETE',
+    headers: { 'x-ghostrun-dashboard': DASHBOARD_TOKEN },
+  });
   loadFlows();
 }
 
@@ -6269,11 +6313,11 @@ async function loadRuns() {
   }
   tbody.innerHTML = runs.map(r => \`
     <tr>
-      <td>\${r.flowName || r.flowId}</td>
+      <td>\${html(r.flowName || r.flowId)}</td>
       <td>\${badgeHtml(r.status)}</td>
-      <td>\${r.duration ? r.duration + 'ms' : '—'}</td>
-      <td>\${r.stepsTotal || '—'}</td>
-      <td>\${r.createdAt ? timeAgo(r.createdAt) : '—'}</td>
+      <td>\${r.duration ? Number(r.duration) + 'ms' : '—'}</td>
+      <td>\${Number(r.stepsTotal) || '—'}</td>
+      <td>\${r.createdAt ? html(timeAgo(r.createdAt)) : '—'}</td>
     </tr>
   \`).join('');
 }
@@ -6312,7 +6356,7 @@ async function sendChat() {
   try {
     const r = await fetch('/api/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-ghostrun-dashboard': DASHBOARD_TOKEN },
       body: JSON.stringify({ message: text })
     });
     const data = await r.json();
@@ -6343,31 +6387,30 @@ function addChatMsg(role, text) {
 }
 
 // ─── Init ────────────────────────────────────────────────────────
+document.getElementById('log-clear').addEventListener('click', clearLog);
+document.getElementById('command-run').addEventListener('click', runCommand);
+document.getElementById('chat-send').addEventListener('click', sendChat);
 loadFlows();
 setInterval(loadFlows, 10000); // refresh every 10s
 </script>
 </body>
 </html>`;
 
-  function parseJsonBody(req: any): Promise<any> {
-    return new Promise((resolve, reject) => {
-      let body = '';
-      req.on('data', (chunk: Buffer) => {
-        body += chunk.toString();
-        if (body.length > 64_000) {
-          reject(new Error('Request body too large'));
-          req.destroy();
-        }
-      });
-      req.on('end', () => {
-        try {
-          resolve(body ? JSON.parse(body) : {});
-        } catch (err) {
-          reject(err);
-        }
-      });
-      req.on('error', reject);
-    });
+  async function parseJsonBody(req: import('http').IncomingMessage): Promise<Record<string, unknown>> {
+    if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      throw new Error('Expected application/json');
+    }
+    const chunks: Buffer[] = [];
+    let length = 0;
+    for await (const chunk of req) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      length += bytes.length;
+      if (length <= 64_000) chunks.push(bytes);
+    }
+    if (length > 64_000) throw new Error('Request body too large');
+    const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected JSON object');
+    return value as Record<string, unknown>;
   }
 
   function normalizeDashboardCommand(command: string, args: string[]): { command: string; args: string[] } {
@@ -6391,6 +6434,8 @@ setInterval(loadFlows, 10000); // refresh every 10s
     if (normalizedCommand === 'store' && normalizedArgs[0] !== 'list') {
       throw new Error('Only `store list` is allowed from the dashboard.');
     }
+    if (normalizedCommand === 'report' && normalizedArgs.join(' ') !== 'list') throw new Error('Only report list is allowed from the dashboard.');
+    if (normalizedCommand === 'monitor' && normalizedArgs.join(' ') !== 'schedule list') throw new Error('Only monitor schedule list is allowed from the dashboard.');
     if (normalizedCommand === 'run' && normalizedArgs.length === 0) {
       throw new Error('Run requires a flow ID or name.');
     }
@@ -6451,16 +6496,43 @@ setInterval(loadFlows, 10000); // refresh every 10s
   }
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url!, `http://localhost:${port}`);
+    const nonce = randomBytes(24).toString('base64');
+    for (const [name, value] of Object.entries(dashboardSecurityHeaders(nonce))) res.setHeader(name, value);
+    const securityNames = ['host', 'origin', 'x-ghostrun-dashboard', 'sec-fetch-site'];
+    const headerNames = req.rawHeaders.filter((_, index) => index % 2 === 0).map(name => name.toLowerCase());
+    if (!req.url?.startsWith('/') || req.url.startsWith('//') || req.url.includes(String.fromCharCode(92)) ||
+        securityNames.some(name => headerNames.filter(value => value === name).length > 1)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Invalid dashboard request' }));
+      return;
+    }
+    const url = new URL(req.url, `http://127.0.0.1:${port}`);
     const path = url.pathname;
-
-    // CORS
-    res.setHeader('Access-Control-Allow-Origin', '*');
-
+    const stateChanging = !['GET', 'HEAD', 'OPTIONS'].includes(req.method || '');
+    const token = req.headers['x-ghostrun-dashboard'];
+    const fetchSite = req.headers['sec-fetch-site'];
+    const requestOrigin = req.headers.origin;
+    const policy = evaluateDashboardRequest({
+      host: req.headers.host,
+      origin: typeof requestOrigin === 'string' ? requestOrigin : requestOrigin === undefined ? undefined : '',
+      fetchSite: typeof fetchSite === 'string' ? fetchSite : undefined,
+      port, stateChanging, expectedToken: dashboardToken,
+      providedToken: typeof token === 'string' ? token : undefined,
+    });
+    if (!policy.ok) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: policy.error }));
+      return;
+    }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { 'Allow': 'GET, POST, DELETE, OPTIONS' });
+      res.end();
+      return;
+    }
     // ── GET /  ─ dashboard HTML
     if (req.method === 'GET' && path === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(DASHBOARD_HTML);
+      res.end(DASHBOARD_HTML.replace('__GHOSTRUN_DASHBOARD_NONCE__', nonce));
       return;
     }
 
@@ -6491,7 +6563,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
       res.end(JSON.stringify({
         flows: flowData,
         stats: { flows: flows.length, runs: runs.length, passed, failed },
-        version: '1.0.0',
+        version: getGhostrunPkgVersion(),
       }));
       return;
     }
@@ -6542,14 +6614,20 @@ setInterval(loadFlows, 10000); // refresh every 10s
       return;
     }
 
-    // ── GET /api/run?id=<flowId> — SSE streaming run
+    // A GET must never run a flow (including EventSource automatic retries).
     if (req.method === 'GET' && path === '/api/run') {
+      res.writeHead(405, { 'Allow': 'POST', 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Flow execution requires POST and a dashboard token' }));
+      return;
+    }
+    // ── POST /api/run?id=<flowId> — SSE streaming run
+    if (req.method === 'POST' && path === '/api/run') {
       const flowId = url.searchParams.get('id');
       if (!flowId) { res.writeHead(400); res.end('Missing id'); return; }
 
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
+        'Cache-Control': 'no-store',
         'Connection': 'keep-alive',
       });
 
@@ -6588,11 +6666,10 @@ setInterval(loadFlows, 10000); // refresh every 10s
 
     // ── POST /api/chat
     if (req.method === 'POST' && path === '/api/chat') {
-      let body = '';
-      req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
-      req.on('end', async () => {
-        try {
-          const { message } = JSON.parse(body);
+      try {
+          const input = await parseJsonBody(req);
+          if (typeof input.message !== 'string' || !input.message.trim() || input.message.length > 4_000) throw new Error('Message must be between 1 and 4000 characters');
+          const message = input.message.trim();
           const flows = db.listFlows();
           const runs = db.listRuns(undefined, 20);
 
@@ -6668,11 +6745,10 @@ Answer briefly and helpfully. To run a flow, the user can type "run <flow-name>"
 
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ reply }));
-        } catch (err: any) {
-          res.writeHead(500);
-          res.end(JSON.stringify({ error: err.message }));
-        }
-      });
+      } catch (err: any) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
       return;
     }
 
@@ -6680,9 +6756,11 @@ Answer briefly and helpfully. To run a flow, the user can type "run <flow-name>"
     res.end('Not found');
   });
 
-  server.listen(port, () => {
+  server.requestTimeout = 15_000;
+  server.headersTimeout = 10_000;
+  server.listen(port, '127.0.0.1', () => {
     printLogo(); divider();
-    console.log(chalk.bold(`\n  Dashboard running at: `) + chalk.cyan(`http://localhost:${port}`));
+    console.log(chalk.bold(`\n  Dashboard running at: `) + chalk.cyan(`http://127.0.0.1:${port}`));
     console.log(chalk.gray('  Press Ctrl+C to stop.\n'));
   });
 
@@ -10947,6 +11025,9 @@ async function runSecurityAudit(exitOnFailure = true) {
   const config = readConfig();
   if (config.policies?.allowAutoRepairApply) {
     warnings.push('allowAutoRepairApply is enabled — flows may mutate without review outside CI');
+  }
+  if (readSingleConfig(PROJECT_CONFIG_PATH).policies?.allowPageScripts === true) {
+    warnings.push('allowPageScripts is enabled — trusted flows may execute JavaScript inside browser pages');
   }
 
   console.log(chalk.bold('  Passed'));

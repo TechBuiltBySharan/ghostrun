@@ -51,7 +51,7 @@ Complete reference for the `ghostrun` command-line tool.
 | `monitor schedule list` | `ghostrun monitor schedule list` | List all scheduled flows | `ghostrun monitor schedule list` |
 | `monitor schedule remove` | `ghostrun monitor schedule remove <id>` | Remove a schedule by ID | `ghostrun monitor schedule remove sched-abc123` |
 | `serve` | `ghostrun serve` | Start the scheduler daemon | `ghostrun serve` |
-| `serve --ui` | `ghostrun serve --ui [--port 3000]` | Launch the web dashboard (default port 3000) | `ghostrun serve --ui --port 4000` |
+| `serve --ui` | `ghostrun serve --ui [--port 3000]` | Launch the loopback-only web dashboard (default port 3000; hardened source only) | `ghostrun serve --ui --port 4000` |
 
 ### Test Suites
 
@@ -225,7 +225,7 @@ Each node in `graph.nodes` has at minimum:
 
 ### Complete flow JSON example
 
-The example below shows all supported action types:
+The example below shows all supported action types. The `eval` action is disabled unless the trusted project config explicitly sets `policies.allowPageScripts=true`:
 
 ```json
 {

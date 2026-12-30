@@ -18,10 +18,10 @@ This guide walks you through everything from installation to running flows in a 
 
 ## 1. Installation
 
-Install the CLI globally with npm:
+This guide covers the 2.0 alpha.18 pilot, not npm stable `latest` (currently 1.3.0). Prefer Node.js 20 for the published native dependency. Pin the CLI globally with npm:
 
 ```bash
-npm install -g ghostrun-cli
+npm install -g ghostrun-cli@2.0.0-alpha.18
 ```
 
 Then run the init command. This sets up the local data directory (`~/.ghostrun/`) and installs the Playwright browsers GhostRun uses for browser automation:
@@ -37,7 +37,7 @@ When you run GhostRun **inside your app repo**, it also creates a **project work
 Verify everything is working:
 
 ```bash
-ghostrun --version
+ghostrun --version  # Must report 2.0.0-alpha.18
 ```
 
 ---
@@ -522,7 +522,7 @@ If a check fails, doctor prints a short explanation and a fix command. Run docto
 
 ```bash
 # Install and set up
-npm install -g ghostrun-cli
+npm install -g ghostrun-cli@2.0.0-alpha.18
 ghostrun init
 
 # Create flows
