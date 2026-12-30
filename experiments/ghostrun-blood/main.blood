@@ -34,6 +34,9 @@ struct SuiteResult {
     junitPath: str,
 }
 
+struct Binding { key: str, variable: str }
+struct Captured { name: str, value: std.json.Value }
+
 struct Step {
     id: str,
     kind: str,
@@ -41,6 +44,8 @@ struct Step {
     method: str = "GET",
     body_json: str = "",
     accept_json: bool = false,
+    variable: str = "",
+    body_vars: Vec<Binding> = [],
     expected_status: u64 = 0,
     max_status: u64 = 0,
     expected_text: str = "",
@@ -164,6 +169,64 @@ fn safe_json_body(v: std.json.Value) -> bool {
     }
 }
 
+fn variable_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+        if !alpha && !(i > 0 && b >= '0' && b <= '9') { return false }
+    }
+    true
+}
+
+fn parse_bindings(v: std.json.Value, body: std.json.Value) -> Vec<Binding> fails { InvalidFlow } {
+    let bindings: Vec<Binding> = []
+    match v {
+        .Object { keys, .. } => {
+            if keys.len() == 0 || body.len() + keys.len() > 64 { fail InvalidFlow.Invalid }
+            let seen: Vec<str> = []
+            for i in 0u64..keys.len() {
+                let key = keys.get(i)
+                let name = string(v, key)
+                if key.is_empty() || key.len() > 128 || key.contains("{{") || seen.contains(key) || has_key(body, key) || !variable_name(name) { fail InvalidFlow.Invalid }
+                seen.push(key.clone())
+                bindings.push(Binding { key: key.clone(), variable: name })
+            }
+        },
+        _ => { fail InvalidFlow.Invalid },
+    }
+    bindings
+}
+
+fn lookup_variable(vars: [Captured], name: str) -> std.json.Value fails { InvalidFlow } {
+    for item in vars {
+        if item.name == name { return item.value.clone() }
+    }
+    fail InvalidFlow.Invalid
+}
+
+fn resolved_body(step: Step, vars: [Captured]) -> str fails { InvalidFlow } {
+    if step.body_vars.len() == 0 { return step.body_json.clone() }
+    let literal = std.json.Value.parse(step.body_json) ?? fail InvalidFlow.Invalid
+    let res = std.json.object()
+    match literal {
+        .Object { keys, .. } => {
+            for i in 0u64..keys.len() {
+                let key = keys.get(i)
+                let val = unique_field(literal, key)?
+                res.push(key, val)
+            }
+        },
+        _ => { fail InvalidFlow.Invalid },
+    }
+    for b in step.body_vars {
+        res.push(b.key, lookup_variable(vars, b.variable)?)
+    }
+    let encoded = res.finish().encode()
+    if encoded.len() > 16384 { fail InvalidFlow.Invalid }
+    encoded
+}
+
 fn status_value(v: std.json.Value) -> u64 fails { InvalidFlow } {
     let n = v.as_u64() ?? fail InvalidFlow.Invalid
     if n < 100 || n > 599 { fail InvalidFlow.Invalid }
@@ -177,7 +240,7 @@ fn parse_step(node: std.json.Value) -> Step fails { InvalidFlow } {
     if action == "http:request" {
         let url = string(node, "url")
         let method = string(node, "method")
-        if !keys_ok(node, ["id", "type", "action", "method", "url", "label", "headers", "body"]) || !loopback_url(url) { fail InvalidFlow.Invalid }
+        if !keys_ok(node, ["id", "type", "action", "method", "url", "label", "headers", "body", "bodyVars"]) || !loopback_url(url) { fail InvalidFlow.Invalid }
         if method != "GET" && method != "POST" && method != "PUT" && method != "PATCH" { fail InvalidFlow.Invalid }
         let headers = field(node, "headers")
         let accept_json: bool = false
@@ -192,15 +255,23 @@ fn parse_step(node: std.json.Value) -> Step fails { InvalidFlow } {
             }
         }
         let body_json: str = ""
+        let body_vars: Vec<Binding> = []
         if method == "GET" {
-            if has_key(node, "body") { fail InvalidFlow.Invalid }
+            if has_key(node, "body") || has_key(node, "bodyVars") { fail InvalidFlow.Invalid }
         } else {
             let body = unique_field(node, "body")?
             if !safe_json_body(body) { fail InvalidFlow.Invalid }
+            if has_key(node, "bodyVars") { body_vars = parse_bindings(field(node, "bodyVars"), body)? }
             body_json = body.encode()
             if body_json.len() > 16384 { fail InvalidFlow.Invalid }
         }
-        return Step { id, kind: "http:request", url, method, body_json, accept_json }
+        return Step { id, kind: "http:request", url, method, body_json, accept_json, body_vars }
+    }
+    if action == "extract:response" {
+        if !keys_ok(node, ["id", "type", "action", "path", "variable", "label"]) { fail InvalidFlow.Invalid }
+        let variable = string(node, "variable")
+        if !variable_name(variable) { fail InvalidFlow.Invalid }
+        return Step { id, kind: action, variable, path: parse_path(string(node, "path"))? }
     }
     if action != "assert:response" { fail InvalidFlow.Invalid }
     if !(field(node, "assertType").is_null() || field(node, "assertType").is_str()) || !(field(node, "assert").is_null() || field(node, "assert").is_str()) { fail InvalidFlow.Invalid }
@@ -225,8 +296,13 @@ fn parse_step(node: std.json.Value) -> Step fails { InvalidFlow } {
         return Step { id, kind, expected_text }
     }
     if kind == "json:path" {
-        if !keys_ok(node, ["id", "type", "action", "assertType", "assert", "path", "expected", "label"]) { fail InvalidFlow.Invalid }
+        if !keys_ok(node, ["id", "type", "action", "assertType", "assert", "path", "expected", "expectedVar", "label"]) { fail InvalidFlow.Invalid }
         let path = parse_path(string(node, "path"))?
+        if has_key(node, "expectedVar") {
+            let variable = string(node, "expectedVar")
+            if has_key(node, "expected") || !variable_name(variable) { fail InvalidFlow.Invalid }
+            return Step { id, kind, path, variable }
+        }
         let expected_json = unique_field(node, "expected")?
         if !scalar(expected_json) || expected_json.encode().len() > 4096 { fail InvalidFlow.Invalid }
         return Step { id, kind, path, expected_json }
@@ -275,22 +351,36 @@ fn parse_flow(text: str) -> Plan fails { InvalidFlow } {
     let ids: Vec<str> = []
     let has_request: bool = false
     let has_assert: bool = false
+    let variables: Vec<str> = []
+    let request_origin: str = ""
+    let multiple_origins: bool = false
     for i in 0u64..nodes.len() {
         let node = nodes.at(i) ?? fail InvalidFlow.Invalid
         let step = parse_step(node)?
         if ids.contains(step.id) { fail InvalidFlow.Invalid }
         if step.kind == "http:request" {
+            let slash = step.url.find_from("/", "http://127.0.0.1:".len()) ?? fail InvalidFlow.Invalid
+            let origin = step.url[0..slash]
+            if request_origin.is_empty() { request_origin = origin.clone() }
+            else if request_origin != origin { multiple_origins = true }
+            for binding in step.body_vars {
+                if !variables.contains(binding.variable) { fail InvalidFlow.Invalid }
+            }
             if has_request && !has_assert { fail InvalidFlow.Invalid }
             has_request = true
             has_assert = false
+        } else if step.kind == "extract:response" {
+            if !has_request || !has_assert || variables.len() >= 32 || variables.contains(step.variable) { fail InvalidFlow.Invalid }
+            variables.push(step.variable.clone())
         } else {
             if !has_request { fail InvalidFlow.Invalid }
+            if !step.variable.is_empty() && !variables.contains(step.variable) { fail InvalidFlow.Invalid }
             has_assert = true
         }
         ids.push(step.id.clone())
         steps.push(move step)
     }
-    if !has_request || !has_assert || !edges_ok(field(graph, "edges"), ids.view_of()) { fail InvalidFlow.Invalid }
+    if (!variables.is_empty() && multiple_origins) || !has_request || !has_assert || !edges_ok(field(graph, "edges"), ids.view_of()) { fail InvalidFlow.Invalid }
     Plan { name, steps }
 }
 
@@ -304,7 +394,7 @@ fn json_value_at(text: str, path: [str]) -> std.json.Value fails { InvalidFlow }
     current
 }
 
-fn assertion_error(step: Step, status: u64, text: str) -> str {
+fn assertion_error(step: Step, status: u64, text: str, vars: [Captured]) -> str {
     if step.kind == "status" {
         if status != step.expected_status { return "Expected status ${step.expected_status}, got $status" }
         return ""
@@ -321,8 +411,9 @@ fn assertion_error(step: Step, status: u64, text: str) -> str {
         let actual = json_value_at(text, step.path.view_of()) ?? return "JSON response path missing, ambiguous or invalid"
         if step.kind == "json:exists" {
             if actual.is_null() { return "JSON response path is null" }
-        } else if actual != step.expected_json {
-            return "JSON response path did not equal expected typed scalar"
+        } else {
+            let expected = if step.variable.is_empty() { step.expected_json.clone() } else { lookup_variable(vars, step.variable) ?? return "Variable not captured" }
+            if actual != expected { return "JSON response path did not equal expected typed scalar" }
         }
         return ""
     }
@@ -340,6 +431,7 @@ fn run_plan(plan: Plan) -> CaseResult needs { http.Client, std.sys.Clock } {
     let body: str = ""
     let steps: Vec<StepResult> = []
     let failure: str = ""
+    let captured: Vec<Captured> = []
     for i in 0u64..plan.steps.len() {
         let step = plan.steps[i]
         if !failure.is_empty() {
@@ -355,16 +447,26 @@ fn run_plan(plan: Plan) -> CaseResult needs { http.Client, std.sys.Clock } {
                 else if step.method == "PUT" { http.ClientRequest.put(step.url) }
                 else if step.method == "PATCH" { http.ClientRequest.patch(step.url) }
                 else { http.ClientRequest.get(step.url) }
-            if step.method != "GET" { req = req.with_json_body(step.body_json) }
-            // Constant, allowlisted header. No credential or arbitrary header forwarding.
-            if step.accept_json { req = req.with_header("Accept", "application/json") ?? return case_fail(plan.name, "Cannot construct allowlisted header") }
-            req = req.with_timeout(http.ClientTimeout { total_ms: 2000 }).with_max_response_bytes(1024 * 1024)
-            let response: Option<http.ClientResponse> = try { .Some(http.Client.execute(req)?) } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => .None }
-            if response is .Some(resp) {
-                status = resp.status.to_u64()
-                body = resp.text() ?? ""
-            } else { error = "HTTP request failed" }
-        } else { error = assertion_error(step, status, body) }
+            let resolved = resolved_body(step, captured.view_of()) ?? ""
+            if step.method != "GET" && resolved.is_empty() { error = "Resolved JSON body invalid or too large" }
+            if step.method != "GET" && error.is_empty() { req = req.with_json_body(resolved) }
+            if error.is_empty() {
+                // Constant, allowlisted header. No credential or arbitrary header forwarding.
+                if step.accept_json { req = req.with_header("Accept", "application/json") ?? return case_fail(plan.name, "Cannot construct allowlisted header") }
+                req = req.with_timeout(http.ClientTimeout { total_ms: 2000 }).with_max_response_bytes(1024 * 1024)
+                let response: Option<http.ClientResponse> = try { .Some(http.Client.execute(req)?) } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => .None }
+                if response is .Some(resp) {
+                    status = resp.status.to_u64()
+                    body = resp.text() ?? ""
+                } else { error = "HTTP request failed" }
+            }
+        } else if step.kind == "extract:response" {
+            let actual: Option<std.json.Value> = try { .Some(json_value_at(body, step.path.view_of())?) } catch { InvalidFlow.Invalid => .None }
+            if actual is .Some(value) {
+                if !scalar(value) || value.encode().len() > 4096 { error = "Extracted value is unsupported or too large" }
+                else { captured.push(Captured { name: step.variable.clone(), value: value.clone() }) }
+            } else { error = "JSON extraction path missing, ambiguous or invalid" }
+        } else { error = assertion_error(step, status, body, captured.view_of()) }
         let passed = error.is_empty()
         if !passed { failure = error.clone() }
         steps.push(StepResult { index: i + 1, id: step.id.clone(), action: step.kind.clone(), status: if passed { "passed" } else { "failed" }, durationMs: elapsed_ms(begin), httpStatus: status, error })

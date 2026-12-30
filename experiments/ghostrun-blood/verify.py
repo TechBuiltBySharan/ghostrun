@@ -40,7 +40,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_header('Location', '/health')
         self.end_headers()
         try:
-            bodies = {'/profile': b'{"user":{"id":42,"active":true,"nickname":null}}', '/ambiguous': b'{"user":{"id":42,"id":42}}', '/bad-json': b'not JSON', '/invalid-utf8': b'\xff'}
+            bodies = {'/profile': b'{"user":{"id":42,"active":true,"nickname":null}}', '/ambiguous': b'{"user":{"id":42,"id":42}}', '/bad-json': b'not JSON', '/invalid-utf8': b'\xff', '/capture': json.dumps({'id':42,'active':True,'note':None,'name':'synthetic-marker"\\quoted\nvalue','bad':{'nested':1},'huge':'x'*5000,'wide':'x'*4000,'template':'{{do_not_expand}}'}).encode()}
             self.wfile.write(bodies.get(self.path, b'{"ok":true}'))
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -111,7 +111,7 @@ def invoke(paths, expected, counts, request_count=None):
 
 try:
     version = subprocess.run([str(binary), '--version'], capture_output=True, text=True, timeout=15)
-    assert version.returncode == 0 and version.stdout.strip() == '0.0.5', version.stdout
+    assert version.returncode == 0 and version.stdout.strip() == '0.0.6', version.stdout
     good = write('good', flow('Healthy', 200))
     wrong = write('wrong', flow('Wrong <&> "status"', 201))
     no = write('missing', flow('Expected not found', 404, origin + '/missing'))
@@ -259,6 +259,82 @@ try:
     _, data, _=invoke([write('mutation-fail-fast',f)],1,(1,0,1),1)
     assert [x['status'] for x in data['results'][0]['steps']]==['passed','failed','skipped','skipped','skipped']
     print('PASS failed mutation assertion prevents later mutation')
+
+    # Capture typed values only after a passing response assertion. Do not expand text.
+    def variable_flow(name):
+        nodes = [
+            {'id':'source','type':'action','action':'http:request','method':'GET','url':origin+'/capture'},
+            {'id':'source-ok','type':'action','action':'assert:response','assertType':'status','expected':200},
+            *[{'id':'capture-'+k,'type':'action','action':'extract:response','variable':k,'path':'$.'+k} for k in ['id','active','note','name']],
+            {'id':'echo','type':'action','action':'http:request','method':'POST','url':origin+'/echo','body':{'literal':'fixed'},'bodyVars':{'id':'id','active':'active','note':'note','name':'name'}},
+            {'id':'echo-ok','type':'action','action':'assert:response','assertType':'status','expected':201},
+            *[{'id':'echo-'+k,'type':'action','action':'assert:response','assertType':'json:path','path':'$.data.'+k,'expectedVar':k} for k in ['id','active','note','name']],
+        ]
+        return {'version':'1.0.0','flow':{'name':name,'graph':{'nodes':nodes,'edges':[]}}}
+    f=variable_flow('capture-and-reuse')
+    _, data, xml=invoke([write('capture-and-reuse',f)],0,(1,1,0),2)
+    assert mutations[-1][2]=={'literal':'fixed','id':42,'active':True,'note':None,'name':'synthetic-marker"\\quoted\nvalue'}, mutations[-1]
+    assert all(x['status']=='passed' for x in data['results'][0]['steps'])
+    assert 'synthetic-marker' not in json.dumps(data) and 'synthetic-marker' not in ET.tostring(xml,encoding='unicode')
+    print('PASS typed capture and safe JSON reuse, variable values absent from evidence')
+    for label, change in [
+        ('undeclared-variable', lambda n:n[6]['bodyVars'].update(id='unknown')),
+        ('duplicate-capture', lambda n:n[3].update(variable='id')),
+        ('invalid-variable-name', lambda n:n[2].update(variable='a.b')),
+        ('capture-before-assertion', lambda n:n.__setitem__(slice(1,3),[n[2],n[1]])),
+        ('variable-literal-conflict',lambda n:n[8].update(expected=42)),
+        ('body-field-conflict',lambda n:n[6]['body'].update(id=42)),
+        ('variable-non-string', lambda n:n[6]['bodyVars'].update(id=42)),
+        ('variable-assertion-before-declaration',lambda n:(n[1].pop('expected'),n[1].update(assertType='json:path',path='$.id',expectedVar='id'))),
+        ('cross-origin-variable-flow',lambda n:n[6].update(url='http://127.0.0.1:1/echo')),
+        ('variable-in-url',lambda n:n[6].update(url=origin+'/{{id}}')),
+        ('variable-in-get',lambda n:n[6].update(method='GET')),
+        ('variable-body-nested',lambda n:n[6].update(bodyVars={'id':{'variable':'id'}})),
+    ]:
+        f=variable_flow(label)
+        change(f['flow']['graph']['nodes'])
+        invoke([write(label,f)],1,(1,0,1),0)
+        print('PASS rejected',label,'before any HTTP')
+    for path in ['$.missing','$.bad','$.huge','$.template']:
+        f=variable_flow(path); f['flow']['graph']['nodes'][2].update(path=path)
+        _,data,_=invoke([write('bad-capture-'+path[2:],f)],1,(1,0,1),1)
+        assert data['results'][0]['steps'][2]['status']=='failed' and all(x['status']=='skipped' for x in data['results'][0]['steps'][3:])
+        print('PASS capture failure skips subsequent request',path)
+    f=variable_flow('ambiguous');f['flow']['graph']['nodes'][0]['url']=origin+'/ambiguous';f['flow']['graph']['nodes'][2]['path']='$.user.id'
+    invoke([write('ambiguous-capture',f)],1,(1,0,1),1)
+    f=variable_flow('large-reuse');n=f['flow']['graph']['nodes'];n[2]['path']='$.wide';n[6]['bodyVars']={f'copy{i}':'id' for i in range(5)}
+    _,data,_=invoke([write('large-reuse',f)],1,(1,0,1),1)
+    assert data['results'][0]['steps'][6]['status']=='failed'
+    print('PASS expanded body size capped before transmission')
+    f=variable_flow('bad-expectation');f['flow']['graph']['nodes'][8]['expectedVar']='name'
+    _,data,_=invoke([write('variable-mismatch',f)],1,(1,0,1),2)
+    assert data['results'][0]['steps'][8]['status']=='failed'
+    print('PASS typed variable assertion mismatch')
+    # Reuse a name in a separate flow independently. An undeclared reference never borrows prior case data.
+    f=variable_flow('second-case');g=variable_flow('leak');g['flow']['graph']['nodes'][6]['bodyVars']['id']='other'
+    invoke([write('first-case',f),write('leak',g)],1,(2,1,1),2)
+    print('PASS variable scope isolated across suite cases')
+    # Run the actual named-suite entry point repeatedly and read back stored evidence.
+    project=base/'variable-project'; project.mkdir()
+    (project/'capture.json').write_text(json.dumps(variable_flow('named-variable')))
+    def project_call(*args, code=0):
+        proc=subprocess.run([str(binary),*map(str,args)],capture_output=True,text=True,timeout=15)
+        assert proc.returncode==code,(proc.stdout,proc.stderr)
+        return json.loads(proc.stdout) if proc.stdout else None
+    project_call('init',project)
+    before=len(requests)
+    project_call('suite:create',project,'capture','capture.json')
+    assert len(requests)==before
+    ids=[]
+    for _ in range(2):
+        manifest=project_call('suite:run',project,'capture')
+        assert manifest['report']['success'] and 'synthetic-marker' not in json.dumps(manifest)
+        ids.append(manifest['runId'])
+        stored=project/'.ghostrun-blood'/'runs'/manifest['runId']
+        assert project_call('show',project,manifest['runId'])==manifest
+        assert 'synthetic-marker' not in (stored/'manifest.json').read_text()+(stored/'junit.xml').read_text()
+    assert len(set(ids))==2 and len(requests)==before+4
+    print('PASS named variable suite repeated with private append-only evidence')
 
     if args.baseline:
         cli = args.baseline.resolve()

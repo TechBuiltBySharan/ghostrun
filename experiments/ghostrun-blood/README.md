@@ -1,4 +1,4 @@
-# GhostRun Blood experiment (0.0.5)
+# GhostRun Blood experiment (0.0.6)
 
 **Research prototype, not a replacement for GhostRun.** The existing CLI, npm package, browser automation, and release workflow stay unchanged. This is an isolated Linux x86-64 native API runner pinned to Blood 0.0.26. The compiler is pre-alpha and its HTTPS/TLS/crypto are unaudited. No production traffic, credentials or HTTPS are supported here.
 
@@ -6,9 +6,31 @@
 
 - Read GhostRun-export-style JSON containing a linear sequence of literal HTTP GET, POST, PUT and PATCH requests and supported response assertions against `http://127.0.0.1:<port>/...`. Each request must have one or more assertions before another request or the end; a flow is 2–128 action nodes. Nodes run in array order (as alpha.18 does). If edges are supplied, they must form the complete same linear chain; branches, cycles, partial and duplicate edges are rejected. Validate the entire flow before any network call. A flow is limited to 1 MiB via bounded regular-file reads; symbolic links are rejected.
 - POST, PUT and PATCH require an explicit shallow JSON object in `body` (maximum 64 unique fields, 16 KiB encoded text; string, integer, boolean and null values only). GET rejects even a null body. The client supplies JSON content type automatically; optional headers are restricted to literal `Accept: application/json` and, for body methods only, `Content-Type: application/json`. DELETE, arbitrary headers, nested bodies, arrays, authentication, templates and non-loopback URLs are not supported. Use only disposable synthetic fixtures; no real application mutation. Example request node: `{"id":"post","type":"action","action":"http:request","method":"POST","url":"http://127.0.0.1:8765/echo","body":{"id":42,"active":true},"headers":{"Accept":"application/json"}}` followed by status and typed JSON assertions.
-- `assert:response` types: `status` (explicit integer `expected`), `status:range` (explicit integer `min` and `max`), `body:contains` (nonempty literal string `expected`), `json:path` (explicit `path` and typed scalar `expected`), `json:exists` (non-null unique field at explicit `path`). Accept the legacy `assert` property or the experimental `assertType` property, but reject conflicting values. JSON paths support simple dot-separated object members (`$.user.id` or `user.id`), not arrays, brackets or wildcards. Typed comparison is deliberately stricter than alpha.18 string coercion: JSON numbers use their exact integer representation, strings must remain strings, and ambiguous duplicate path keys fail. Template substitutions, unknown executable fields, and unsupported actions are refused, never ignored.
+- `assert:response` types: `status` (explicit integer `expected`), `status:range` (explicit integer `min` and `max`), `body:contains` (nonempty literal string `expected`), `json:path` (explicit `path` and typed scalar `expected`), `json:exists` (non-null unique field at explicit `path`). Accept the legacy `assert` property or the experimental `assertType` property, but reject conflicting values. JSON paths support simple dot-separated object members (`$.user.id` or `user.id`), not arrays, brackets or wildcards. Typed comparison is deliberately stricter than alpha.18 string coercion: JSON numbers use their exact integer representation, strings must remain strings, and ambiguous duplicate path keys fail. Implicit template substitutions, unknown executable fields, and unsupported actions are refused, never ignored. Explicit typed variables are supported as described below.
 - Execute independently supplied flows and return one suite JSON result with pass/fail counters plus per-flow `steps` including sequence, node id, action, status, monotonic elapsed milliseconds and HTTP status (0 if no response). After a failed step, subsequent steps in that flow are marked skipped, without executing their requests; the next independent flow still runs. Output a JUnit testcase per flow, plus an explicit failed validation case for an empty suite. No body contents, headers, or credentials are stored in evidence. HTTP transport is Blood's client with a 2-second total timeout per request and 1 MiB response limit; no redirects or retries.
 - Positional CLI: `ghostrun-blood NEW_JUNIT_PATH [FLOW_JSON ...]`. Exit `0` for success, `1` for any failed/invalid/empty suite, `2` for usage or report I/O errors. Existing report destinations are refused; always use a fresh path and consider a run successful only if exit zero and the report exists. `--version` prints the experimental binary version. No AI calls or mutable flow repairs. File paths are explicitly chosen by the user.
+
+## Typed response variables (0.0.6)
+
+Chain requests in one flow without replacing template strings or coercing JSON types. After a successful response assertion, an extraction node captures a single unique dot-path value:
+
+```json
+{"id":"capture-id","type":"action","action":"extract:response","path":"$.user.id","variable":"userId"}
+```
+
+A later POST/PUT/PATCH may add distinct fields to its shallow JSON object using `bodyVars` (field name to previously declared variable):
+
+```json
+{"id":"echo","type":"action","action":"http:request","method":"POST","url":"http://127.0.0.1:8765/echo","body":{"fixed":true},"bodyVars":{"id":"userId"}}
+```
+
+A later JSON assertion can use the variable instead of a literal `expected`:
+
+```json
+{"id":"match","type":"action","action":"assert:response","assertType":"json:path","path":"$.data.id","expectedVar":"userId"}
+```
+
+Every flow is preflighted completely: forward references, variable reassignment, unsafe names, literal/dynamic field collisions, mixed literal/variable expectations, and multiple origins in a variable-bearing flow are rejected before HTTP. Maximum 32 variables per flow; string/integer/boolean/null only, 4 KiB encoded value each, 16 KiB total resolved body. Variable names are ASCII identifiers (at most 64 characters). JSON values are encoded structurally, never through text interpolation. Captures are in-memory for the current case and absent from history/JUnit; failures skip later steps. No external secrets or credential input; do not use this on real endpoints. Variables cannot be used in URLs, headers, paths, selectors, or names; profiles and audited HTTPS remain future work.
 
 ## Project workflow (new in 0.0.3)
 
@@ -71,7 +93,7 @@ blood check
 blood test
 blood lint
 blood build -o ghostrun_blood
-./ghostrun_blood --version     # 0.0.5
+./ghostrun_blood --version     # 0.0.6
 python3 verify.py ./ghostrun_blood
 python3 verify_project.py ./ghostrun_blood
 ```
