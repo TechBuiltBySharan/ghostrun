@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { graphNeedsPrivateEvidence, interpolateDeep, interpolateVariables, mergeRunVariables, parseEnvVariables, parseVariableArguments, VariableRedactor } from '../../packages/security/src/run-variables';
+import { graphNeedsPrivateEvidence, interpolateDeep, interpolateVariables, mergeRunVariables, parseEnvVariables, parseVariableArguments, VariableRedactor, safeEmailDifference } from '../../packages/security/src/run-variables';
 
 describe('runtime variable resolution', () => {
   it('merges precedence with empty values, explicit CLI equals and safe own-key lookup', () => {
@@ -33,5 +33,15 @@ describe('runtime variable resolution', () => {
     expect(graphNeedsPrivateEvidence([{ action: 'fill', value: '{{QA_PASSWORD}}' }])).toBe(true);
     expect(graphNeedsPrivateEvidence([{ action: 'http:request', extract: { accessToken: '$.token' } }])).toBe(true);
     expect(graphNeedsPrivateEvidence([{ action: 'fill', selector: '#search', value: '{{QUERY}}' }])).toBe(false);
+  });
+});
+
+describe('masked comparison diagnostics', () => {
+  it('returns only a difference index, including prefix and domain mismatches', () => {
+    expect(safeEmailDifference('Assertion expected jane.smith@example.test got jane.smyth@example.test')).toBe(' (masked email operands differ at character index 7, zero-based)');
+    expect(safeEmailDifference('expected a@example.test got a@example.tests')).toContain('index 14');
+    expect(safeEmailDifference('expected a@example.test got a@example.test')).toBe('');
+    expect(safeEmailDifference('expected password-one got password-two')).toBe('');
+    expect(safeEmailDifference('unrelated a@example.test b@example.test')).toBe('');
   });
 });

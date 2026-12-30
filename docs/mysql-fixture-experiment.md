@@ -1,6 +1,6 @@
 # MySQL read-only checks
 
-GhostRun alpha.19 supports an experimental local synthetic fixture. The alpha.20 candidate adds explicitly authorized, verified TLS connections to **remote staging only**; production databases are not supported. The SELECT validator is deliberately conservative and is not an authorization boundary. Independently provision a database account with SELECT-only or USAGE grants restricted to the intended staging tables or views. No writes, administration, FILE privileges, roles, grant option, or production data.
+GhostRun alpha.19 supports an experimental local synthetic fixture. The alpha.20 adds explicitly authorized, verified TLS connections to **remote staging only**; production databases are not supported. The SELECT validator is deliberately conservative and is not an authorization boundary. Independently provision a database account with SELECT-only or USAGE grants restricted to the intended staging tables or views. No writes, administration, FILE privileges, roles, grant option, or production data.
 
 ## Existing local fixture mode (unchanged)
 

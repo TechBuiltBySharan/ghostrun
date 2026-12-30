@@ -134,7 +134,7 @@ describe('actual CLI import identity', () => {
     expect(files()).toHaveLength(3);
     const beforeAmbiguous = snapshot();
     const beforeFiles = files();
-    const error = await run(['run', 'QA import', ...noAi], 1);
+    const error = await run(['run', 'QA import', ...noAi], 2);
     expect(error).toContain('Ambiguous flow');
     expect(error).toContain(id);
     expect(error).toContain(copy.id);

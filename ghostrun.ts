@@ -13,10 +13,10 @@ import * as path from 'path';
 import * as readline from 'readline';
 import { createHash, randomBytes, randomUUID as uuidv4 } from 'crypto';
 import { dashboardSecurityHeaders, evaluateDashboardRequest } from './dashboard-security';
-import { parseVariableArguments, parseEnvVariables, mergeRunVariables, interpolateVariables, interpolateDeep, VariableRedactor, UnresolvedVariableError, isSensitiveVariable, graphNeedsPrivateEvidence } from './packages/security/src/run-variables';
+import { parseVariableArguments, parseEnvVariables, mergeRunVariables, interpolateVariables, interpolateDeep, VariableRedactor, UnresolvedVariableError, isSensitiveVariable, graphNeedsPrivateEvidence, safeEmailDifference } from './packages/security/src/run-variables';
 import { assertPageScriptAllowed } from './packages/security/src/page-script-policy';
 import { MysqlConfigError, isMysqlLoopbackUrl, prepareMysqlConnection, type MysqlAccessOptions } from './mysql-readonly';
-import { DatabaseManager } from './packages/database/src/manager';
+import { DatabaseManager, AmbiguousFlowError } from './packages/database/src/manager';
 import {
   escapeHtml,
   formatReportDuration,
@@ -3019,6 +3019,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
   ]);
   const hasBrowserActions = actionNodes.some(n => !API_ONLY_ACTIONS.has(n.action as string));
   const privateEvidence = graphNeedsPrivateEvidence(actionNodes, runVars) || graphNeedsPrivateEvidence([{ url: startUrl }], runVars) || !!resolvedProfileAuth || !!profileSessionLoadName;
+  const captureScreenshots = !privateEvidence && !process.argv.includes('--no-screenshots');
   if (hasBrowserActions && privateEvidence) {
     log(chalk.gray('  Visual evidence omitted: this run may contain secret data.'));
     if (baselineMode) {
@@ -3118,7 +3119,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
       const duration = Date.now() - t;
 
       const isApiAction = API_ONLY_ACTIONS.has(action);
-      if (!isApiAction && page && !privateEvidence) {
+      if (!isApiAction && page && captureScreenshots) {
         const screenshot = await page.screenshot();
         const sp = path.join(screenshotsDir, `step-${stepNum}.png`);
         fs.writeFileSync(sp, screenshot);
@@ -3181,7 +3182,9 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
       }
     } catch (err) {
       const duration = Date.now() - t;
-      const errorMessage = err instanceof UnresolvedVariableError ? err.message : redact(err instanceof Error ? err.message.split('\n')[0] : String(err));
+      const rawError = err instanceof Error ? err.message.split('\n')[0] : String(err);
+      const diff = (action === 'eval' || action.startsWith('assert:')) ? safeEmailDifference(rawError) : '';
+      const errorMessage = err instanceof UnresolvedVariableError ? err.message : redact(rawError + diff);
 
       // Selector repair proposals: suggest but do not silently heal execution
       if (['click', 'fill', 'select'].includes(action) && page && !(err instanceof UnresolvedVariableError) && !privateEvidence) {
@@ -3220,7 +3223,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
         }
       }
 
-      if (page && action !== 'eval' && !(err instanceof UnresolvedVariableError) && !privateEvidence) {
+      if (page && !['eval', 'wait:condition'].includes(action) && !(err instanceof UnresolvedVariableError) && !privateEvidence) {
         const extraProposal = await createFailureRepairProposal({
           action,
           errorMessage,
@@ -3237,7 +3240,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
       }
 
       try {
-        if (page && !privateEvidence) {
+        if (page && captureScreenshots) {
           const screenshot = await page.screenshot();
           const sp = path.join(screenshotsDir, `step-${stepNum}-FAILED.png`);
           fs.writeFileSync(sp, screenshot);
@@ -3540,6 +3543,23 @@ async function executeAction(page: import('playwright').Page | null, action: str
         waitVal,
         { timeout: 15000 }
       );
+      break;
+    }
+
+    case 'wait:condition': {
+      const expression = node.value;
+      assertPageScriptAllowed(readSingleConfig(PROJECT_CONFIG_PATH).policies?.allowPageScripts === true, expression, 'wait:condition');
+      const timeout = Number(node.timeoutMs ?? 10000);
+      if (!Number.isInteger(timeout) || timeout < 1 || timeout > 30000) {
+        throw new Error('wait:condition: timeoutMs must be an integer between 1 and 30000');
+      }
+      // Repeatedly evaluate a trusted side-effect-free expression, not the assertion.
+      // The wait times out instead of passing on an absent asynchronous result.
+      try {
+        await p.waitForFunction(expression, undefined, { timeout });
+      } catch {
+        throw new Error('wait:condition failed: page condition did not become truthy within ' + timeout + ' ms (or evaluation failed)');
+      }
       break;
     }
 
@@ -4019,13 +4039,18 @@ async function runFlow(id: string, vars?: Record<string, string>): Promise<{ pas
   const video = process.argv.includes('--video');
   const trace = process.argv.includes('--trace');
   const baseline = process.argv.includes('--baseline');
+  if (baseline && process.argv.includes('--no-screenshots')) throw new CliUsageError('--baseline requires screenshots');
   const thresholdRaw = parseFlagValue(process.argv, '--baseline-threshold');
   const visualThreshold = thresholdRaw ? parseFloat(thresholdRaw) : undefined;
   const config = readConfig();
   const allowAiSummary = !process.argv.includes('--no-ai') && (!ciMode || (config.policies?.allowAiInCi || 'summary-only') !== 'off');
 
   if (!jsonOutput) { printLogo(); divider(); }
-  const flow = db.resolveFlow(id);
+  let flow: ReturnType<DatabaseManager['resolveFlow']>;
+  try { flow = db.resolveFlow(id); } catch (err) {
+    if (err instanceof AmbiguousFlowError) throw new CliUsageError(err.message);
+    throw err;
+  }
   if (!flow) throw new CliUsageError('Flow not found: ' + id);
   if (!jsonOutput) {
     console.log(chalk.bold('\n  Running: ') + chalk.white(flow.name)
@@ -11887,6 +11912,7 @@ async function main() {
     console.log(`  ${C('run <id> --output json')}${G('JSON output with extracted data')}`);
     console.log(`  ${C('run <id> --report html')}${G('Run flow + save HTML report')}`);
     console.log(`  ${C('run <id> --reporter junit')}${G('Save JUnit XML report after run')}`);
+    console.log(`  ${C('run <id> --no-screenshots')}${G('Disable step screenshots (private flows always omit them)')}`);
     console.log(`  ${C('run <id> --video')}${G('Record video of the run')}`);
     console.log(`  ${C('run <id> --trace')}${G('Record Playwright trace for inspection')}`);
     console.log(`  ${C('run <id> --baseline')}${G('Fail on visual regression vs baselines')}`);

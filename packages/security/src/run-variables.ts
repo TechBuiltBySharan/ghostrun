@@ -147,3 +147,15 @@ export function graphNeedsPrivateEvidence(nodes: Array<Record<string, unknown>>,
     (['fill', 'type'].includes(String(node.action)) && isSensitiveVariable(String(node.label || '') + ' ' + String(node.selector || '')))
   );
 }
+
+// Custom eval assertions may include two email operands. Preserve only a
+// character index before evidence redaction; never disclose either operand.
+export function safeEmailDifference(message: string): string {
+  if (!/assert|expected|comparison|mismatch/i.test(message)) return '';
+  const values = [...message.matchAll(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g)].map(m => m[0]);
+  if (values.length !== 2 || values[0] === values[1]) return '';
+  const [a, b] = values;
+  let i = 0;
+  while (i < Math.min(a.length, b.length) && a[i] === b[i]) i++;
+  return ' (masked email operands differ at character index ' + i + ', zero-based)';
+}

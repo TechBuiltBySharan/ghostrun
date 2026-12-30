@@ -14,6 +14,8 @@ export interface DatabaseManagerOptions {
   sessionsPath?: string;
 }
 
+export class AmbiguousFlowError extends Error {}
+
 export class DatabaseManager {
   private db: Database.Database;
   private screenshotsBase: string;
@@ -186,7 +188,7 @@ export class DatabaseManager {
   }
   private ambiguousFlow(query: string, rows: Array<{ id: string; name: string }>): never {
     const choices = rows.map(r => `${r.id} (${r.name})`).sort().join(', ');
-    throw new Error(`Ambiguous flow "${query}". Use a full flow ID: ${choices}`);
+    throw new AmbiguousFlowError(`Ambiguous flow "${query}". Use a full flow ID: ${choices}`);
   }
   findFlowByPartialId(q: string) {
     if (!q) return null;
