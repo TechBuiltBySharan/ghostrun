@@ -82,14 +82,30 @@ describe.skipIf(!hasBrowser)('actual CLI page script opt-in', () => {
       expect(denied.code).toBe(1);
       const out=JSON.parse(denied.stdout);
       expect(out.passed).toBe(false);
-      expect(out.error).toContain('eval action is disabled');
+      expect(out.runId).toEqual(expect.any(String));
+      expect(out.steps).toHaveLength(2);
+      expect(out.steps[0]).toMatchObject({ stepNumber: 1, name: 'navigate', status: 'passed' });
+      expect(out.steps[1]).toMatchObject({
+        stepNumber: 2, name: 'eval', status: 'failed',
+        errorMessage: 'eval action is disabled. Set policies.allowPageScripts=true in .ghostrun/config.json only for trusted flows.',
+      });
       expect(scriptRequests).toBe(before);
     }
     config(projectConfig,true);
     const before=scriptRequests;
     const allowed=await invoke(['run','Page script fixture','--ci','--no-ai','--output','json']);
     expect(allowed.code,allowed.stdout+allowed.stderr).toBe(0);
-    expect(JSON.parse(allowed.stdout).passed).toBe(true);
+    const out=JSON.parse(allowed.stdout);
+    expect(out.passed).toBe(true);
+    expect(out.runId).toEqual(expect.any(String));
+    expect(out.steps).toHaveLength(3);
+    expect(out.steps.map((step: {stepNumber: number; name: string; status: string}) => ({
+      stepNumber: step.stepNumber, name: step.name, status: step.status,
+    }))).toEqual([
+      { stepNumber: 1, name: 'navigate', status: 'passed' },
+      { stepNumber: 2, name: 'eval', status: 'passed' },
+      { stepNumber: 3, name: 'assert:title', status: 'passed' },
+    ]);
     expect(scriptRequests).toBe(before+1);
   }, 60_000);
 });
