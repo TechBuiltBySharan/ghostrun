@@ -4,6 +4,7 @@ Optional --baseline points to an already installed ghostrun-cli alpha.18 JS entr
 No network except loopback. All reports are retained under a new temporary directory.
 """
 import argparse
+import copy
 import http.server
 import json
 import os
@@ -33,11 +34,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             time.sleep(3)
         code = 404 if self.path == '/missing' else 302 if self.path == '/redirect' else 200
         self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
         if code == 302:
             self.send_header('Location', '/health')
         self.end_headers()
         try:
-            self.wfile.write(b'{"ok":true}')
+            bodies = {'/profile': b'{"user":{"id":42,"active":true,"nickname":null}}', '/ambiguous': b'{"user":{"id":42,"id":42}}', '/bad-json': b'not JSON', '/invalid-utf8': b'\xff'}
+            self.wfile.write(bodies.get(self.path, b'{"ok":true}'))
         except (BrokenPipeError, ConnectionResetError):
             pass
     def log_message(self, *_): pass
@@ -51,6 +54,19 @@ def flow(name, expected, url=None):
         'nodes': [{'id': 'get', 'type': 'action', 'action': 'http:request', 'method': 'GET', 'url': url or origin + '/health'},
                   {'id': 'check', 'type': 'action', 'action': 'assert:response', 'assertType': 'status', 'expected': expected}],
         'edges': [{'source': 'get', 'target': 'check'}]}}}
+
+def multi_flow(name, needle='"ok":true', expected=42):
+    nodes = [
+        {'id':'h', 'type':'action', 'action':'http:request', 'method':'GET', 'url':origin+'/health'},
+        {'id':'hs', 'type':'action', 'action':'assert:response', 'assert':'status', 'expected':200},
+        {'id':'hb', 'type':'action', 'action':'assert:response', 'assert':'body:contains', 'expected':needle},
+        {'id':'p', 'type':'action', 'action':'http:request', 'method':'GET', 'url':origin+'/profile'},
+        {'id':'ps', 'type':'action', 'action':'assert:response', 'assert':'status:range', 'min':200, 'max':299},
+        {'id':'pi', 'type':'action', 'action':'assert:response', 'assert':'json:path', 'path':'$.user.id', 'expected':expected},
+        {'id':'pa', 'type':'action', 'action':'assert:response', 'assert':'json:exists', 'path':'$.user.active'},
+    ]
+    edges = [{'source':a['id'],'target':b['id']} for a,b in zip(nodes,nodes[1:])]
+    return {'version':'1.0.0','exportedAt':'','flow':{'name':name,'graph':{'nodes':nodes,'edges':edges}}}
 
 def write(name, data):
     path = base / f'{name}.json'
@@ -81,6 +97,8 @@ def invoke(paths, expected, counts, request_count=None):
     return elapsed, data, xml
 
 try:
+    version = subprocess.run([str(binary), '--version'], capture_output=True, text=True, timeout=15)
+    assert version.returncode == 0 and version.stdout.strip() == '0.0.2', version.stdout
     good = write('good', flow('Healthy', 200))
     wrong = write('wrong', flow('Wrong <&> "status"', 201))
     no = write('missing', flow('Expected not found', 404, origin + '/missing'))
@@ -133,6 +151,55 @@ try:
     assert proc.returncode == 2 and bad_parent.read_text() == 'unchanged'
     print('PASS report I/O error returns nonzero')
 
+    # Multi-action evidence, strict parsing of entire graph before any HTTP, and fail-fast.
+    multi = write('multi', multi_flow('Two requests, seven steps'))
+    multi_bad = write('multi-bad', multi_flow('Stops before profile', needle='impossible'))
+    before = len(requests)
+    _, data, _ = invoke([multi],0,(1,1,0),2)
+    assert requests[before:] == ['/health','/profile']
+    steps = data['results'][0]['steps']
+    assert [s['id'] for s in steps] == ['h','hs','hb','p','ps','pi','pa']
+    assert [s['index'] for s in steps] == list(range(1,8))
+    assert [s['status'] for s in steps] == ['passed']*7
+    assert all(s['durationMs'] >= 0 for s in steps) and data['results'][0]['durationMs'] >= 0
+    print('PASS multi-step ordered HTTP, status, body, JSON and evidence')
+    before = len(requests)
+    _, data, _ = invoke([multi_bad],1,(1,0,1),1)
+    assert requests[before:] == ['/health']
+    assert [s['status'] for s in data['results'][0]['steps']] == ['passed','passed','failed']+['skipped']*4
+    print('PASS fail-fast marks later steps skipped and does not send request')
+    _, data, _ = invoke([multi_bad,good],1,(2,1,1),2)
+    assert [r['passed'] for r in data['results']] == [False,True]
+    print('PASS failed flow does not prevent independent suite flow')
+    def multi_case(label, edit, code, calls):
+        f=multi_flow(label); edit(f['flow']['graph'])
+        _, data, _=invoke([write(label,f)],code,(1,int(code==0),int(code!=0)),calls)
+        print('PASS',label)
+        return data
+    multi_case('shuffled-edges',lambda g:g['edges'].reverse(),0,2)
+    multi_case('legacy-no-edges',lambda g:g.update(edges=[]),0,2)
+    multi_case('cycle', lambda g:g['edges'][-1].update(target='h'),1,0)
+    multi_case('branch',lambda g:g['edges'][1].update(source='h'),1,0)
+    multi_case('partial-edges',lambda g:g['edges'].pop(),1,0)
+    multi_case('duplicate-edge',lambda g:g['edges'].__setitem__(1,copy.deepcopy(g['edges'][0])),1,0)
+    multi_case('unsupported-last-node',lambda g:g['nodes'][-1].update(action='click'),1,0)
+    multi_case('unexpected-unasserted-get',lambda g:g['nodes'].__setitem__(1,{'id':'hs','type':'action','action':'http:request','method':'GET','url':origin+'/profile'}),1,0)
+    multi_case('assertion-first',lambda g:g['nodes'].reverse(),1,0)
+    multi_case('unsafe-last-url',lambda g:g['nodes'][3].update(url='https://example.invalid/'),1,0)
+    multi_case('bad-range',lambda g:g['nodes'][4].update(min=300,max=200),1,0)
+    multi_case('empty-needle',lambda g:g['nodes'][2].update(expected=''),1,0)
+    multi_case('templated-url',lambda g:g['nodes'][3].update(url=origin+'/{{variable}}'),1,0)
+    multi_case('templated-expectation',lambda g:g['nodes'][2].update(expected='{{secret}}'),1,0)
+    multi_case('unsupported-array-path',lambda g:g['nodes'][5].update(path='$.user[0]'),1,0)
+    multi_case('missing-json-expected',lambda g:g['nodes'][5].pop('expected'),1,0)
+    multi_case('typed-scalar-mismatch',lambda g:g['nodes'][5].update(expected='42'),1,2)
+    multi_case('missing-json-path',lambda g:g['nodes'][5].update(path='$.user.missing'),1,2)
+    multi_case('null-exists',lambda g:g['nodes'][6].update(path='$.user.nickname'),1,2)
+    multi_case('ambiguous-json-key',lambda g:g['nodes'][3].update(url=origin+'/ambiguous'),1,2)
+    multi_case('malformed-json-response',lambda g:g['nodes'][3].update(url=origin+'/bad-json'),1,2)
+    multi_case('invalid-utf8-response',lambda g:g['nodes'][0].update(url=origin+'/invalid-utf8'),1,1)
+    multi_case('null-equality',lambda g:g['nodes'][5].update(path='$.user.nickname',expected=None),0,2)
+
     if args.baseline:
         cli = args.baseline.resolve()
         env = dict(os.environ, GHOSTRUN_QUIET='1', GHOSTRUN_AI_PROVIDER='ollama', GHOSTRUN_OLLAMA_URL='http://127.0.0.1:1', ANTHROPIC_API_KEY='')
@@ -143,7 +210,7 @@ try:
         def node(*ar):
             return subprocess.run([args.node, str(cli), *ar], cwd=project, env=env, capture_output=True, text=True, timeout=30)
         version = node('--version'); assert version.returncode == 0 and version.stdout.strip() == '2.0.0-alpha.18', version.stdout
-        for path, name in [(good, 'Healthy'), (wrong, 'Wrong <&> "status"')]:
+        for path, name in [(good, 'Healthy'), (wrong, 'Wrong <&> "status"'), (multi,'Two requests, seven steps'), (multi_bad,'Stops before profile')]:
             for ar in [('flow:import',str(path)), ('suite:create',path.stem), ('suite:add',path.stem,name)]:
                 r=node(*ar); assert r.returncode == 0, (ar,r.stdout,r.stderr)
         assert node('suite:create','empty').returncode == 0
@@ -155,6 +222,9 @@ try:
             return elapsed
         baseline('good',0,(1,1,0)); baseline('wrong',1,(1,0,1)); baseline('empty',1,(0,0,0))
         print('PASS published alpha.18 parity for pass/fail/empty')
+        before=len(requests); baseline('multi',0,(1,1,0)); assert requests[before:]==['/health','/profile']
+        before=len(requests); baseline('multi-bad',1,(1,0,1)); assert requests[before:]==['/health']
+        print('PASS published alpha.18 seven-step and fail-fast parity')
         times_b=[]; times_n=[]
         for i in range(args.iterations):
             # Alternate order to reduce time-dependent bias; each run is a new process.
@@ -165,6 +235,15 @@ try:
                 times_b.append(invoke([good],0,(1,1,0),1)[0])
                 times_n.append(baseline('good',0,(1,1,0)))
         print(json.dumps({'iterations':args.iterations,'blood_ms_median':round(statistics.median(times_b)*1000,2),'alpha18_ms_median':round(statistics.median(times_n)*1000,2),'blood_ms':[round(t*1000,2) for t in times_b],'alpha18_ms':[round(t*1000,2) for t in times_n]},indent=2))
+        times_b=[]; times_n=[]
+        for i in range(args.iterations):
+            if i%2:
+                times_n.append(baseline('multi',0,(1,1,0)))
+                times_b.append(invoke([multi],0,(1,1,0),2)[0])
+            else:
+                times_b.append(invoke([multi],0,(1,1,0),2)[0])
+                times_n.append(baseline('multi',0,(1,1,0)))
+        print(json.dumps({'workload':'seven-step two-request flow','iterations':args.iterations,'blood_ms_median':round(statistics.median(times_b)*1000,2),'alpha18_ms_median':round(statistics.median(times_n)*1000,2),'blood_ms':[round(t*1000,2) for t in times_b],'alpha18_ms':[round(t*1000,2) for t in times_n]},indent=2))
         if sys.platform == 'linux':
             # Measure a single child in a fresh wrapper process. Linux ru_maxrss is KiB.
             # Separate from timing so wrapper startup is not part of elapsed-time samples.
