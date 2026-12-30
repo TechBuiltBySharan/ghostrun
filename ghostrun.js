@@ -584,13 +584,22 @@ function graphNeedsPrivateEvidence(nodes, vars = {}) {
     (node) => inspect(node) || ["extract", "extract:json", "email:wait", "email:extract-link", "email:extract-otp", "email:click-link", "webhook:wait", "db:query"].includes(String(node.action)) || node.action === "http:request" && !!node.extract || isSensitiveVariable(String(node.variable || "")) || ["fill", "type"].includes(String(node.action)) && isSensitiveVariable(String(node.label || "") + " " + String(node.selector || ""))
   );
 }
+function safeEmailDifference(message) {
+  if (!/assert|expected|comparison|mismatch/i.test(message)) return "";
+  const values = [...message.matchAll(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g)].map((m) => m[0]);
+  if (values.length !== 2 || values[0] === values[1]) return "";
+  const [a, b] = values;
+  let i = 0;
+  while (i < Math.min(a.length, b.length) && a[i] === b[i]) i++;
+  return " (masked email operands differ at character index " + i + ", zero-based)";
+}
 
 // packages/security/src/page-script-policy.ts
-function assertPageScriptAllowed(enabled, script) {
+function assertPageScriptAllowed(enabled, script, action = "eval") {
   if (!enabled) {
-    throw new Error("eval action is disabled. Set policies.allowPageScripts=true in .ghostrun/config.json only for trusted flows.");
+    throw new Error(action + " action is disabled. Set policies.allowPageScripts=true in .ghostrun/config.json only for trusted flows.");
   }
-  if (typeof script !== "string" || !script.trim()) throw new Error("eval: value must be a JavaScript expression or body");
+  if (typeof script !== "string" || !script.trim()) throw new Error(action + ": value must be a JavaScript expression or body");
 }
 
 // mysql-readonly.ts
@@ -893,6 +902,8 @@ var import_node_util = require("node:util");
 var HOME_DIR = process.env.HOME || process.env.USERPROFILE || ".";
 var DATA_PATH = path.join(HOME_DIR, ".ghostrun");
 var DEFAULT_DB_PATH = path.join(DATA_PATH, "data", "ghostrun.db");
+var AmbiguousFlowError = class extends Error {
+};
 var DatabaseManager = class _DatabaseManager {
   db;
   screenshotsBase;
@@ -1061,7 +1072,7 @@ var DatabaseManager = class _DatabaseManager {
   }
   ambiguousFlow(query, rows) {
     const choices = rows.map((r) => `${r.id} (${r.name})`).sort().join(", ");
-    throw new Error(`Ambiguous flow "${query}". Use a full flow ID: ${choices}`);
+    throw new AmbiguousFlowError(`Ambiguous flow "${query}". Use a full flow ID: ${choices}`);
   }
   findFlowByPartialId(q) {
     if (!q) return null;
@@ -5130,6 +5141,7 @@ async function executeFlow(flowId, vars, opts) {
   ]);
   const hasBrowserActions = actionNodes.some((n) => !API_ONLY_ACTIONS.has(n.action));
   const privateEvidence = graphNeedsPrivateEvidence(actionNodes, runVars) || graphNeedsPrivateEvidence([{ url: startUrl }], runVars) || !!resolvedProfileAuth || !!profileSessionLoadName;
+  const captureScreenshots = !privateEvidence && !process.argv.includes("--no-screenshots");
   if (hasBrowserActions && privateEvidence) {
     log(import_chalk.default.gray("  Visual evidence omitted: this run may contain secret data."));
     if (baselineMode) {
@@ -5218,7 +5230,7 @@ async function executeFlow(flowId, vars, opts) {
       }
       const duration = Date.now() - t;
       const isApiAction = API_ONLY_ACTIONS.has(action);
-      if (!isApiAction && page && !privateEvidence) {
+      if (!isApiAction && page && captureScreenshots) {
         const screenshot = await page.screenshot();
         const sp = path4.join(screenshotsDir, `step-${stepNum}.png`);
         fs4.writeFileSync(sp, screenshot);
@@ -5276,7 +5288,9 @@ async function executeFlow(flowId, vars, opts) {
       }
     } catch (err) {
       const duration = Date.now() - t;
-      const errorMessage = err instanceof UnresolvedVariableError ? err.message : redact(err instanceof Error ? err.message.split("\n")[0] : String(err));
+      const rawError = err instanceof Error ? err.message.split("\n")[0] : String(err);
+      const diff = action === "eval" || action.startsWith("assert:") ? safeEmailDifference(rawError) : "";
+      const errorMessage = err instanceof UnresolvedVariableError ? err.message : redact(rawError + diff);
       if (["click", "fill", "select"].includes(action) && page && !(err instanceof UnresolvedVariableError) && !privateEvidence) {
         const healed = await attemptHeal(page, label, node.selector, action, allowAiRepair, !!opts?.quiet || !!opts?.jsonOutput);
         if (healed) {
@@ -5312,7 +5326,7 @@ async function executeFlow(flowId, vars, opts) {
           }
         }
       }
-      if (page && action !== "eval" && !(err instanceof UnresolvedVariableError) && !privateEvidence) {
+      if (page && !["eval", "wait:condition"].includes(action) && !(err instanceof UnresolvedVariableError) && !privateEvidence) {
         const extraProposal = await createFailureRepairProposal({
           action,
           errorMessage,
@@ -5328,7 +5342,7 @@ async function executeFlow(flowId, vars, opts) {
         }
       }
       try {
-        if (page && !privateEvidence) {
+        if (page && captureScreenshots) {
           const screenshot = await page.screenshot();
           const sp = path4.join(screenshotsDir, `step-${stepNum}-FAILED.png`);
           fs4.writeFileSync(sp, screenshot);
@@ -5627,6 +5641,20 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
         waitVal,
         { timeout: 15e3 }
       );
+      break;
+    }
+    case "wait:condition": {
+      const expression = node.value;
+      assertPageScriptAllowed(readSingleConfig(PROJECT_CONFIG_PATH).policies?.allowPageScripts === true, expression, "wait:condition");
+      const timeout = Number(node.timeoutMs ?? 1e4);
+      if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3e4) {
+        throw new Error("wait:condition: timeoutMs must be an integer between 1 and 30000");
+      }
+      try {
+        await p.waitForFunction(expression, void 0, { timeout });
+      } catch {
+        throw new Error("wait:condition failed: page condition did not become truthy within " + timeout + " ms (or evaluation failed)");
+      }
       break;
     }
     case "wait:url": {
@@ -6041,6 +6069,7 @@ async function runFlow(id, vars) {
   const video = process.argv.includes("--video");
   const trace = process.argv.includes("--trace");
   const baseline = process.argv.includes("--baseline");
+  if (baseline && process.argv.includes("--no-screenshots")) throw new CliUsageError("--baseline requires screenshots");
   const thresholdRaw = parseFlagValue(process.argv, "--baseline-threshold");
   const visualThreshold = thresholdRaw ? parseFloat(thresholdRaw) : void 0;
   const config = readConfig();
@@ -6049,7 +6078,13 @@ async function runFlow(id, vars) {
     printLogo();
     divider();
   }
-  const flow = db.resolveFlow(id);
+  let flow;
+  try {
+    flow = db.resolveFlow(id);
+  } catch (err) {
+    if (err instanceof AmbiguousFlowError) throw new CliUsageError(err.message);
+    throw err;
+  }
   if (!flow) throw new CliUsageError("Flow not found: " + id);
   if (!jsonOutput) {
     console.log(import_chalk.default.bold("\n  Running: ") + import_chalk.default.white(flow.name) + (visible ? import_chalk.default.yellow(" [visible]") : "") + (ciMode ? import_chalk.default.cyan(" [ci]") : "") + (baseline ? import_chalk.default.magenta(" [baseline]") : "") + (video ? import_chalk.default.magenta(" [video]") : "") + (trace ? import_chalk.default.blue(" [trace]") : "") + "\n");
@@ -13351,6 +13386,7 @@ async function main() {
     console.log(`  ${C("run <id> --output json")}${G("JSON output with extracted data")}`);
     console.log(`  ${C("run <id> --report html")}${G("Run flow + save HTML report")}`);
     console.log(`  ${C("run <id> --reporter junit")}${G("Save JUnit XML report after run")}`);
+    console.log(`  ${C("run <id> --no-screenshots")}${G("Disable step screenshots (private flows always omit them)")}`);
     console.log(`  ${C("run <id> --video")}${G("Record video of the run")}`);
     console.log(`  ${C("run <id> --trace")}${G("Record Playwright trace for inspection")}`);
     console.log(`  ${C("run <id> --baseline")}${G("Fail on visual regression vs baselines")}`);
