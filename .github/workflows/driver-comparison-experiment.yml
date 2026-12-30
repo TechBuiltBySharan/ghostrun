@@ -66,3 +66,19 @@ jobs:
           blood build -o "$RUNNER_TEMP/wisphelm-blood"
       - name: Verify actual GhostRun CLI with both drivers (sandbox enabled)
         run: python3 experiments/regular-comparison/verify.py --node "$(command -v node)" --cli "$PWD/ghostrun.js" --chrome "$COMPARISON_CHROME" --wisphelm "$RUNNER_TEMP/wisphelm-blood"
+      - uses: actions/checkout@v5
+        with:
+          ref: 1e2e88eb08fab282e7a67a47487fe7d18f6fdbc9
+          path: .comparison-wisphelm-v004
+          persist-credentials: false
+      - name: Build exact Wisphelm v0.0.4 source
+        working-directory: .comparison-wisphelm-v004/experiments/wisphelm-blood
+        run: |
+          test "$(git rev-parse HEAD)" = 1e2e88eb08fab282e7a67a47487fe7d18f6fdbc9
+          blood pkg fetch
+          blood check
+          blood test
+          blood lint
+          blood build -o "$RUNNER_TEMP/wisphelm-blood-v004"
+      - name: Verify complex actual GhostRun suites with both drivers
+        run: python3 experiments/regular-comparison/verify_complex.py --node "$(command -v node)" --cli "$PWD/ghostrun.js" --chrome "$COMPARISON_CHROME" --wisphelm "$RUNNER_TEMP/wisphelm-blood-v004"

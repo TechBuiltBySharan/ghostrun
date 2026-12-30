@@ -44,3 +44,33 @@ runner's real persistence/report overhead. Do not interpret it as a pure languag
 benchmark or claim browser-wide memory from process RSS. Separate performance
 benchmarks require paired rotated trials, warmup, raw samples, and correctness
 gates; this verifier is not a speed test.
+
+## Complex registration coverage (Wisphelm 0.0.4)
+
+The existing v0.0.3 comparison flag remains available; the new opt-in
+`--comparison-wisphelm-v0.0.4 WISPHELM_ABS CHROME_ABS` refuses any other
+version. The newer native driver fixes a real v0.0.3 readiness failure at
+step 9 (delayed read-only access field) by waiting before dispatching actions.
+
+The shared `complex_fixture.py` is an identical trusted, synthetic 24-step
+registration/order flow: validation, a delayed editable field, quantity and
+price, review, delayed confirmation, one receipt, and final element/title/URL
+checks. `verify_complex.py` invokes the actual regular CLI with both drivers,
+including API cases before and after the browser. Both positive runs must pass
+all 24 browser steps; wrong price (#15), redirect (#1), missing confirm (#18),
+and disabled review (#16) must fail exactly there, preserve screenshots when
+safe, skip subsequent browser steps, and allow the final independent API.
+
+```sh
+python3 experiments/regular-comparison/verify_complex.py --node "$(command -v node)" \
+ --cli "$PWD/ghostrun.js" --chrome /absolute/path/chrome-headless-shell \
+ --wisphelm /absolute/path/wisphelm-v0.0.4
+```
+
+This verifier passed locally; branch-specific CI pins the actual Wisphelm
+v0.0.4 source. This is not a performance benchmark. The earlier 0.0.3 timings
+remain honest historical evidence of the narrower seven-step fixture. Existing
+CLI/Playwright default, released artifacts, and master remain unchanged.
+
+Exact v0.0.4 source: `1e2e88eb08fab282e7a67a47487fe7d18f6fdbc9`.
+The original opt-in v0.0.3 simple fixture remains independently exercised.

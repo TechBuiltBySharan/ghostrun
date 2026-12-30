@@ -9,7 +9,7 @@ export const comparisonChromeVersion = '159.0.8154.112';
 const pngLimit = 5 * 1024 * 1024;
 const magic = Buffer.from([137,80,78,71,13,10,26,10]);
 const browserActions = new Set(['navigate','click','fill','assert:text','assert:title','assert:url','assert:element']);
-export type ComparisonOptions = {driver:'playwright-pinned';chrome:string}|{driver:'wisphelm-v0.0.3';wisphelm:string;chrome:string};
+export type ComparisonOptions = {driver:'playwright-pinned';chrome:string}|{driver:'wisphelm-v0.0.3'|'wisphelm-v0.0.4';wisphelm:string;chrome:string};
 export interface ComparisonStep {id:string;kind:string;url:string;selector:string;value:string}
 export interface ComparisonPlan {name:string;origin:string;steps:ComparisonStep[]}
 export interface ComparisonStepResult {index:number;id:string;action:string;status:'passed'|'failed'|'skipped';durationMs:number;httpStatus:0;error:string}
@@ -41,7 +41,7 @@ export function parseComparisonOptions(argv:string[]):ComparisonOptions|null{
     if(f==='--output'&&argv[i+1]==='json'){i++;continue;}
     if(f==='--reporter'&&argv[i+1]==='junit'){i++;continue;}
     if(f==='--comparison-playwright'&&!chosen&&argv[i+1]){chosen={driver:'playwright-pinned',chrome:trusted(argv[++i],'chrome-headless-shell')};continue;}
-    if(f==='--comparison-wisphelm'&&!chosen&&argv[i+1]&&argv[i+2]){chosen={driver:'wisphelm-v0.0.3',wisphelm:trusted(argv[++i]),chrome:trusted(argv[++i],'chrome-headless-shell')};continue;}
+    if((f==='--comparison-wisphelm'||f==='--comparison-wisphelm-v0.0.4')&&!chosen&&argv[i+1]&&argv[i+2]){chosen={driver:f==='--comparison-wisphelm'?'wisphelm-v0.0.3':'wisphelm-v0.0.4',wisphelm:trusted(argv[++i]),chrome:trusted(argv[++i],'chrome-headless-shell')};continue;}
     return fail('Comparison refuses unsupported or ambiguous options');
   }
   if(!chosen||!['--ci','--no-ai','--output','--reporter'].every(x=>seen.has(x)))return fail('Comparison requires --ci --no-ai --output json --reporter junit and one explicit driver');
@@ -168,10 +168,10 @@ function verifyWisp(plan:ComparisonPlan,v:unknown,code:number,root:string):Compa
 }
 export async function executeComparisonBrowser(plan:ComparisonPlan,options:ComparisonOptions,action:(p:Page,s:ComparisonStep)=>Promise<void>):Promise<ComparisonResult>{
   const start=Date.now(),root=privateTemp();
-  if(options.driver==='wisphelm-v0.0.3'){
+  if(options.driver!=='playwright-pinned'){
     try{
       const version=await invoke(options.wisphelm,['--version'],root,4000);
-      if(version.code!==0||version.stdout.trim()!=='0.0.3')return failure(plan,'Wisphelm version mismatch',start);
+      if(version.code!==0||version.stdout.trim()!==(options.driver==='wisphelm-v0.0.3'?'0.0.3':'0.0.4'))return failure(plan,'Wisphelm version mismatch',start);
       const reply=await invoke(options.wisphelm,['owned-flow',options.chrome,root,JSON.stringify(plan)],root,45000);
       return verifyWisp(plan,JSON.parse(reply.stdout),reply.code,root);
     }catch{return failure(plan,'Wisphelm unavailable or invalid evidence',start);}
