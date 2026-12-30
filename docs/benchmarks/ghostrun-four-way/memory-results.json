@@ -1,0 +1,389 @@
+{
+  "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "machine": "x86_64",
+  "cpu_count": 9,
+  "chrome": "Google Chrome for Testing 159.0.8154.112",
+  "node": "v22.24.0",
+  "blood": "0.0.10",
+  "wisp": "0.0.3",
+  "fixture_sha256": "66d33dfb4602cb0810bca80a0a23bf460e90fa88071e40f889f926b5309a6dfb",
+  "summary": {
+    "TS + Playwright": {
+      "n": 4,
+      "sampled_peak_tree_pss_mib_median": 333.0,
+      "sampled_peak_tree_pss_mib_range": [
+        329.65,
+        333.42
+      ]
+    },
+    "TS + Wisphelm": {
+      "n": 4,
+      "sampled_peak_tree_pss_mib_median": 310.4,
+      "sampled_peak_tree_pss_mib_range": [
+        308.78,
+        311.54
+      ]
+    },
+    "Blood + Playwright": {
+      "n": 4,
+      "sampled_peak_tree_pss_mib_median": 324.5,
+      "sampled_peak_tree_pss_mib_range": [
+        323.19,
+        328.46
+      ]
+    },
+    "Blood + Wisphelm": {
+      "n": 4,
+      "sampled_peak_tree_pss_mib_median": 167.7,
+      "sampled_peak_tree_pss_mib_range": [
+        162.81,
+        169.81
+      ]
+    }
+  },
+  "method": "one unmeasured warmup for each combination; sequential order-rotating fully fresh CLI process, existing disposable project, actual browser launched and closed, API-browser-API and JSON/JUnit, process start-to-exit wall; instrumented memory pass only: 50ms observed process-tree PSS sampling, not true instantaneous peak; reparented observed processes retained; may miss short-lived processes; timings perturbed by sampling; no generalized winner",
+  "tool": "psutil 7.2.2 memory_full_info().pss; approximate 50 ms polling, sum observed live descendant tree including browser, retain known descendant until it exits. Sampling misses very short-lived descendants and peaks. No shared-page double counting by RSS; PSS apportions shared pages.",
+  "verified_passes": 20,
+  "samples": [
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "warmup",
+      "round": 0,
+      "wall_ms": 2395.184,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 333.14,
+      "sample_count": 34,
+      "max_live_processes": 8,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "warmup",
+      "round": 0,
+      "wall_ms": 2862.957,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 310.13,
+      "sample_count": 36,
+      "max_live_processes": 10,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "warmup",
+      "round": 0,
+      "wall_ms": 2036.457,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 325.34,
+      "sample_count": 34,
+      "max_live_processes": 9,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "warmup",
+      "round": 0,
+      "wall_ms": 414.502,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 169.77,
+      "sample_count": 7,
+      "max_live_processes": 10,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 1,
+      "wall_ms": 1928.134,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 329.65,
+      "sample_count": 31,
+      "max_live_processes": 8,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 1,
+      "wall_ms": 1671.252,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 308.78,
+      "sample_count": 27,
+      "max_live_processes": 10,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 1,
+      "wall_ms": 2271.315,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 323.19,
+      "sample_count": 34,
+      "max_live_processes": 9,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 1,
+      "wall_ms": 516.076,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 167.71,
+      "sample_count": 9,
+      "max_live_processes": 10,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 2,
+      "wall_ms": 1598.621,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 309.35,
+      "sample_count": 26,
+      "max_live_processes": 10,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 2,
+      "wall_ms": 3093.137,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 324.23,
+      "sample_count": 41,
+      "max_live_processes": 9,
+      "pss_read_races": 1
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 2,
+      "wall_ms": 622.74,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 167.72,
+      "sample_count": 9,
+      "max_live_processes": 10,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 2,
+      "wall_ms": 3009.043,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 332.96,
+      "sample_count": 42,
+      "max_live_processes": 8,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 3,
+      "wall_ms": 2521.525,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 324.76,
+      "sample_count": 38,
+      "max_live_processes": 9,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 3,
+      "wall_ms": 351.505,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 162.81,
+      "sample_count": 6,
+      "max_live_processes": 10,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 3,
+      "wall_ms": 3813.989,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 333.42,
+      "sample_count": 52,
+      "max_live_processes": 8,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 3,
+      "wall_ms": 3263.118,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 311.46,
+      "sample_count": 45,
+      "max_live_processes": 10,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 4,
+      "wall_ms": 2360.247,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 169.81,
+      "sample_count": 17,
+      "max_live_processes": 10,
+      "pss_read_races": 1
+    },
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 4,
+      "wall_ms": 4534.828,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 333.0,
+      "sample_count": 53,
+      "max_live_processes": 8,
+      "pss_read_races": 1
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 4,
+      "wall_ms": 1757.959,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 311.54,
+      "sample_count": 28,
+      "max_live_processes": 10,
+      "pss_read_races": 0
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 4,
+      "wall_ms": 2154.223,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "sampled_peak_tree_pss_mib": 328.46,
+      "sample_count": 34,
+      "max_live_processes": 9,
+      "pss_read_races": 0
+    }
+  ]
+}
