@@ -1,0 +1,85 @@
+name: Native SQLite consumer compatibility
+on:
+  push:
+    branches: [experiment/sqlite-native-compatibility]
+  pull_request:
+    branches: [main, master]
+    paths:
+      - package.json
+      - package-lock.json
+      - scripts/verify-sqlite-consumer.mjs
+      - .github/workflows/sqlite-native-consumer.yml
+permissions:
+  contents: read
+jobs:
+  pack:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.24.0
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck && npm run build:bin && npm run test:unit
+      - run: npm audit --omit=dev
+      - run: |
+          mkdir "$RUNNER_TEMP/ghostrun-candidate"
+          npm pack --pack-destination "$RUNNER_TEMP/ghostrun-candidate"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostrun-sqlite-consumer
+          path: ${{ runner.temp }}/ghostrun-candidate/*.tgz
+          if-no-files-found: error
+  install:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+        node: [20.20.2, 22.24.0, 24.24.0]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ghostrun-sqlite-consumer
+          path: ${{ runner.temp }}/ghostrun-candidate
+      - name: Install actual tarball in a clean consumer
+        shell: pwsh
+        run: |
+          $consumer = Join-Path $env:RUNNER_TEMP 'ghostrun-consumer'
+          New-Item -ItemType Directory -Path $consumer | Out-Null
+          Set-Content -Path (Join-Path $consumer 'package.json') -Value '{"name":"ghostrun-native-consumer","private":true,"version":"0.0.0"}' -Encoding utf8
+          $packages = @(Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'ghostrun-candidate') -Filter '*.tgz')
+          if ($packages.Count -ne 1) { throw 'Expected one candidate tarball' }
+          $tarball = $packages[0].FullName
+          npm install --prefix $consumer --engine-strict --foreground-scripts --omit=dev --no-audit --no-fund $tarball
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm audit --prefix $consumer --omit=dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native addon, CLI run gates and persisted workspace
+        shell: pwsh
+        run: |
+          $consumer = Join-Path $env:RUNNER_TEMP 'ghostrun-consumer'
+          node scripts/verify-sqlite-consumer.mjs --cli (Join-Path $consumer 'node_modules/ghostrun-cli/ghostrun.js') --evidence (Join-Path $env:RUNNER_TEMP 'ghostrun-sqlite-evidence')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghostrun-sqlite-evidence-${{ matrix.os }}-${{ matrix.node }}
+          path: ${{ runner.temp }}/ghostrun-sqlite-evidence/
+          if-no-files-found: warn
