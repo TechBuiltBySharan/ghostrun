@@ -229,18 +229,45 @@ async function main(){
  });
  await check('F3','Installed consumer npm audit zero',async()=>{const r=ensureCode(await cmd('npm',['audit','--omit=dev','--json'],{cwd:consumer,env:process.env}),0);assert.equal(JSON.parse(r.stdout).metadata.vulnerabilities.total,0)});
  await check('F4','Actual browser + API fixture: no non-target network connect',async()=>{
-  for(const name of ['correct','exit-pass','stale']){const trace=path.join(work,'trace-'+name+'.log');const r=await cmd('strace',['-f','-qq','-yy','-e','trace=connect,sendto,sendmsg,sendmmsg','-o',trace,process.execPath,cli,'run',name,...(name==='stale'?[]:defaultFlags),'--output','json'],{timeout:90_000});ensureCode(r,name==='stale'?1:0);
-  const lines=fs.readFileSync(trace,'utf8').split('\n').filter(l=>/sa_family=AF_INET6?[,}]/.test(l));
-  assert(lines.some(l=>l.includes('127.0.0.1')),'No fixture network activity captured');
-  for(const l of lines){
-   // Chromium's IPv6 reachability heuristic uses a UDP connect only to ask the
-   // kernel whether a route exists. ENETUNREACH proves this specific probe
-   // transmitted nothing. Never exempt successful external connects or sends.
-   // https://chromium.googlesource.com/chromium/src/+/main/net/dns/
-   const failedRouteProbe=/connect\(\d+<UDPv6:[^>]*>.*,.*sa_family=AF_INET6/.test(l)&&l.includes('htons(443)')&&l.includes('"2001:4860:4860::8888"')&&l.includes('= -1 ENETUNREACH');
-   if(failedRouteProbe)continue;
-   assert((l.includes('sin_addr=inet_addr("127.0.0.1")')||l.includes('inet_pton(AF_INET6, "::1"'))&&l.includes('htons('+new URL(origin).port+')'),'Non-target network connection attempted: '+l)
-  }}
+  // Per-thread traces avoid interleaved unfinished/resumed calls. If a trace
+  // nevertheless contains a split call, reassemble it before testing the result.
+  const complete=(trace)=>{
+   const lines=[]; let pending;
+   for(const line of trace.split('\n')){
+    if(line.includes('<unfinished ...>')){
+     assert(!pending,'Overlapping incomplete syscalls in per-thread trace');
+     pending=line.replace(/\s*<unfinished \.\.\.>$/, ''); continue;
+    }
+    if(/^<\.\.\. \w+ resumed>/.test(line)){
+     assert(pending,'Incomplete network trace: missing syscall entry');
+     lines.push(pending+line.replace(/^<\.\.\. \w+ resumed>/,'')); pending=undefined; continue;
+    }
+    lines.push(line);
+   }
+   if(pending) lines.push(pending); // fail closed if the destination lacks a return value
+   return lines.filter(l=>/sa_family=AF_INET6?[,}]/.test(l));
+  };
+  const failedRouteProbe=l=>/connect\(\d+<UDPv6:[^>]*>.*,.*sa_family=AF_INET6/.test(l)&&l.includes('htons(443)')&&l.includes('"2001:4860:4860::8888"')&&l.includes('= -1 ENETUNREACH');
+  const probe='connect(18<UDPv6:[65269]>, {sa_family=AF_INET6, sin6_port=htons(443), inet_pton(AF_INET6, "2001:4860:4860::8888", &sin6_addr)}, 28';
+  assert(failedRouteProbe(complete(probe+' <unfinished ...>\n<... connect resumed>) = -1 ENETUNREACH')[0]));
+  assert(!failedRouteProbe(complete(probe+' <unfinished ...>\n<... connect resumed>) = 0')[0]));
+  assert(!failedRouteProbe(complete(probe+' <unfinished ...>')[0]));
+  for(const name of ['correct','exit-pass','stale']){
+   const trace=path.join(work,'trace-'+name+'.log');
+   const r=await cmd('strace',['-ff','-qq','-yy','-e','trace=connect,sendto,sendmsg,sendmmsg','-o',trace,process.execPath,cli,'run',name,...(name==='stale'?[]:defaultFlags),'--output','json'],{timeout:90_000});ensureCode(r,name==='stale'?1:0);
+   const traceFiles=fs.readdirSync(work).filter(f=>f.startsWith(path.basename(trace)+'.')&&/\.\d+$/.test(f));
+   assert(traceFiles.length>0,'No per-thread network traces found');
+   const lines=traceFiles.flatMap(f=>complete(fs.readFileSync(path.join(work,f),'utf8')));
+   assert(lines.some(l=>l.includes('127.0.0.1')),'No fixture network activity captured');
+   for(const l of lines){
+    // Chromium's IPv6 reachability heuristic uses a UDP connect to ask whether
+    // a route exists. ENETUNREACH proves this specific probe transmitted nothing.
+    // Never exempt successful external connects or sends.
+    // https://chromium.googlesource.com/chromium/src/+/main/net/dns/
+    if(failedRouteProbe(l))continue;
+    assert((l.includes('sin_addr=inet_addr("127.0.0.1")')||l.includes('inet_pton(AF_INET6, "::1"'))&&l.includes('htons('+new URL(origin).port+')'),'Non-target network connection attempted: '+l)
+   }
+  }
  });
  await mysqlGate();
 }
