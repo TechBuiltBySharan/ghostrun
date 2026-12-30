@@ -41,6 +41,14 @@ jobs:
       matrix:
         os: [ubuntu-22.04, windows-latest, macos-26]
         node: [22.14.0, 22.x, 24.x]
+        # The minimum Node version runs on macOS 15 ARM64; the other two
+        # versions cover macOS 26 ARM64. Same native test, two OS generations.
+        exclude:
+          - os: macos-26
+            node: 22.14.0
+        include:
+          - os: macos-15
+            node: 22.14.0
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
