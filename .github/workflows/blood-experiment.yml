@@ -1,0 +1,43 @@
+name: Blood experiment
+
+on:
+  push:
+    branches: [experiment/ghostrun-blood]
+    paths:
+      - 'experiments/ghostrun-blood/**'
+      - '.github/workflows/blood-experiment.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-loopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: experiments/ghostrun-blood
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install checksum-pinned experimental toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang --version
+          dir="$RUNNER_TEMP/blood-0.0.26"
+          mkdir -p "$dir"
+          curl --fail --location --silent --show-error https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz -o "$dir/blood.tar.gz"
+          echo '48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz' | (cd "$dir" && sha256sum -c -)
+          tar -xzf "$dir/blood.tar.gz" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Check and build pinned Blood prototype
+        run: |
+          blood --version
+          blood pkg fetch
+          blood check
+          blood test
+          blood lint
+          blood build -o ghostrun_blood
+      - name: Run isolated native CLI tests
+        run: python3 verify.py ./ghostrun_blood
