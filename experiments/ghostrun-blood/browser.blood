@@ -4,7 +4,7 @@ namespace ghostrun_blood
 struct BrowserStep { id: str, kind: str, url: str = "", selector: str = "", value: str = "" }
 @derive(std.Json)
 struct BrowserPlan { name: str, origin: str, steps: Vec<BrowserStep> }
-struct BrowserTools { node: str, bridge: str, chrome: str = "", wisphelm: bool = false }
+struct BrowserTools { node: str, bridge: str, chrome: str = "", wisphelm: bool = false, wisphelm_version: str = "" }
 
 fn browser_value(node: std.json.Value, field_name: str, required_nonempty: bool) -> str fails { InvalidFlow } {
     let val = unique_field(node, field_name)?.as_str() ?? fail InvalidFlow.Invalid
@@ -70,12 +70,13 @@ fn trusted_program(path: str) -> str needs { std.sys.Fs } fails { ProjectError }
 
 // CLI-only driver selection, never sourced from flow JSON or an MCP tool call.
 fn driver_arity(first: str) -> u64 {
-    if first == "--wisphelm-v0.0.3" { 3 } else if first == "--playwright-pinned" { 4 } else { 2 }
+    if first == "--wisphelm-v0.0.3" || first == "--wisphelm-v0.0.4" { 3 } else if first == "--playwright-pinned" { 4 } else { 2 }
 }
 
 fn browser_tools(args: [str]) -> BrowserTools needs { std.sys.Fs, std.sys.Process } fails { ProjectError } {
     if args.len() < 2 || args.len() != driver_arity(args[0]) { fail ProjectError.Invalid { detail: "Invalid browser runtime arguments" } }
-    if args[0] == "--wisphelm-v0.0.3" {
+    if args[0] == "--wisphelm-v0.0.3" || args[0] == "--wisphelm-v0.0.4" {
+        let expected = if args[0] == "--wisphelm-v0.0.4" { "0.0.4" } else { "0.0.3" }
         let binary = trusted_program(args[1])?
         let chrome = trusted_program(args[2])?
         if !chrome.ends_with("/chrome-headless-shell") { fail ProjectError.Invalid { detail: "Expected trusted Chrome for Testing headless shell" } }
@@ -84,8 +85,8 @@ fn browser_tools(args: [str]) -> BrowserTools needs { std.sys.Fs, std.sys.Proces
         version.env = .Some([])
         std.sys.timeout(mut version,3_000_000_000)
         let report = std.sys.Process.run_status(version) ?? fail ProjectError.Invalid { detail: "Cannot query Wisphelm version" }
-        if !(report.status is .Code { code:0 }) || report.stdout != "0.0.3\n" { fail ProjectError.Invalid { detail: "Wisphelm 0.0.3 driver required" } }
-        return BrowserTools { node:binary,bridge:"",chrome,wisphelm:true }
+        if !(report.status is .Code { code:0 }) || report.stdout != "$expected\n" { fail ProjectError.Invalid { detail: "Wisphelm $expected driver required" } }
+        return BrowserTools { node:binary,bridge:"",chrome,wisphelm:true,wisphelm_version:expected }
     }
     if args[0] == "--playwright-pinned" {
         let chrome = trusted_program(args[3])?
@@ -114,7 +115,7 @@ fn wisp_id(text: str) -> bool {
     true
 }
 
-// Version 0.0.3 normalized owned-flow contract, narrow subset of Playwright.
+// Version 0.0.3/0.0.4 normalized owned-flow contract, narrow subset of Playwright.
 fn wisp_plan_ok(plan: BrowserPlan) -> bool {
     if !wisp_literal(plan.name,128) { return false }
     for i in 0u64..plan.steps.len() {
@@ -131,7 +132,7 @@ fn wisp_plan_ok(plan: BrowserPlan) -> bool {
     true
 }
 
-fn private_wisp_root(dir: str, index: u64) -> str needs { std.sys.Fs, std.sys.Random } fails { ProjectError } {
+fn private_wisp_root(dir: str, index: u64, version: str) -> str needs { std.sys.Fs, std.sys.Random } fails { ProjectError } {
     let nonce = std.sys.Random.bytes(16) ?? fail ProjectError.Invalid { detail:"OS randomness unavailable" }
     let root = "/tmp/ghostrun-blood-wisphelm-${std.enc.hex_str(nonce.view_of())}"
     create_private_dir(root)?
@@ -139,6 +140,7 @@ fn private_wisp_root(dir: str, index: u64) -> str needs { std.sys.Fs, std.sys.Ra
     let canonical = std.sys.Fs.resolve(root) ?? fail ProjectError.Invalid { detail:"Cannot resolve private driver root" }
     if canonical != root || info.kind != .Dir || (info.mode & 63u16) != 0u16 { fail ProjectError.Invalid { detail:"Driver root not private" } }
     write_private_new(std.path.join(dir,"browser-$index-wisphelm-root.txt"),"$root\n")?
+    write_private_new(std.path.join(dir,"browser-$index-wisphelm-version.txt"),"$version\n")?
     root
 }
 
@@ -221,8 +223,8 @@ fn browser_run_file(p: Project, tools: BrowserTools, relative: str, dir: str, in
     let plan = browser_plan(text) ?? return case_fail(relative,"Invalid or unsupported local browser flow")
     let leaf: str = "browser-$index.png"
     let screenshot = std.path.join(dir,leaf)
-    if tools.wisphelm && !wisp_plan_ok(plan) { return case_fail(plan.name,"Unsupported Wisphelm 0.0.3 fixture plan") }
-    let root = if tools.wisphelm { private_wisp_root(dir,index) ?? return case_fail(plan.name,"Cannot create private Wisphelm root") } else { "" }
+    if tools.wisphelm && !wisp_plan_ok(plan) { return case_fail(plan.name,"Unsupported Wisphelm fixture plan") }
+    let root = if tools.wisphelm { private_wisp_root(dir,index,tools.wisphelm_version) ?? return case_fail(plan.name,"Cannot create private Wisphelm root") } else { "" }
     let cmd = std.sys.command(tools.node)
     if tools.wisphelm {
         for value in ["owned-flow",tools.chrome.clone(),root.clone(),std.json.encode(plan)] { std.sys.arg(mut cmd,value) }

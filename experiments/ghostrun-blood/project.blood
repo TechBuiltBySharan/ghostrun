@@ -2,7 +2,7 @@ namespace ghostrun_blood
 
 // Dedicated project storage; never touches the existing GhostRun .ghostrun directory.
 const PROJECT_MARKER: str = "{\"schemaVersion\":1,\"product\":\"ghostrun-blood\"}\n"
-const VERSION: str = "0.0.10"
+const VERSION: str = "0.0.11"
 
 struct Project { base: str, root: str, runs: str, suites: str }
 enum ProjectError { Invalid { detail: str } }
@@ -397,7 +397,7 @@ fn is_project_command(cmd: str) -> bool {
 }
 
 fn project_usage() needs { std.sys.Stdio } fails { ProjectError } {
-    emit("GhostRun Blood $VERSION (experimental)\ninit PROJECT\nrun PROJECT [FLOW_JSON ...]\nsuite:create PROJECT NAME FLOW_JSON ...\nsuite:create-mixed PROJECT NAME api:FLOW_JSON browser:FLOW_JSON ...\nsuite:run PROJECT NAME [DRIVER_ARGS]\nsuite:list PROJECT\nbrowser:run PROJECT DRIVER_ARGS [FLOW_JSON ...]\nmcp:serve PROJECT [DRIVER_ARGS]\nhistory PROJECT\nshow PROJECT RUN_ID\nDRIVER_ARGS: NODE_ABS BRIDGE_ABS (Playwright default) or --playwright-pinned NODE_ABS BRIDGE_ABS CHROME_ABS or --wisphelm-v0.0.3 WISPHELM_ABS CHROME_ABS. All flow paths are project-relative. Existing files and runs are never replaced.")?
+    emit("GhostRun Blood $VERSION (experimental)\ninit PROJECT\nrun PROJECT [FLOW_JSON ...]\nsuite:create PROJECT NAME FLOW_JSON ...\nsuite:create-mixed PROJECT NAME api:FLOW_JSON browser:FLOW_JSON ...\nsuite:run PROJECT NAME [DRIVER_ARGS]\nsuite:list PROJECT\nbrowser:run PROJECT DRIVER_ARGS [FLOW_JSON ...]\nmcp:serve PROJECT [DRIVER_ARGS]\nhistory PROJECT\nshow PROJECT RUN_ID\nDRIVER_ARGS: NODE_ABS BRIDGE_ABS (Playwright default) or --playwright-pinned NODE_ABS BRIDGE_ABS CHROME_ABS or --wisphelm-v0.0.3 WISPHELM_ABS CHROME_ABS or --wisphelm-v0.0.4 WISPHELM_ABS CHROME_ABS. All flow paths are project-relative. Existing files and runs are never replaced.")?
 }
 
 fn project_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.sys.Process, std.sys.Env } fails { ProjectError } {

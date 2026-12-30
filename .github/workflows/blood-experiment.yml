@@ -109,6 +109,12 @@ jobs:
           ref: 9c3e7b4e17abb102a7b59ef78c348bef1406a13f
           path: wisphelm-source
           persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: TechBuiltBySharan/ghostrun
+          ref: 1e2e88eb08fab282e7a67a47487fe7d18f6fdbc9
+          path: wisphelm-source-004
+          persist-credentials: false
       - name: Install Clang 19 using signed LLVM repository
         shell: bash
         run: |
@@ -143,6 +149,8 @@ jobs:
         run: |
           test "$(git -C "$GITHUB_WORKSPACE/wisphelm-source" rev-parse HEAD)" = 9c3e7b4e17abb102a7b59ef78c348bef1406a13f
           (cd "$GITHUB_WORKSPACE/wisphelm-source/experiments/wisphelm-blood"; blood pkg fetch; blood check; blood test; blood lint; blood build -o "$RUNNER_TEMP/wisphelm")
+          test "$(git -C "$GITHUB_WORKSPACE/wisphelm-source-004" rev-parse HEAD)" = 1e2e88eb08fab282e7a67a47487fe7d18f6fdbc9
+          (cd "$GITHUB_WORKSPACE/wisphelm-source-004/experiments/wisphelm-blood"; blood pkg fetch; blood check; blood test; blood lint; blood build -o "$RUNNER_TEMP/wisphelm-004")
           blood pkg fetch
           blood check
           blood test
@@ -158,3 +166,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify actual GhostRun CLI and MCP with both trusted drivers
         run: python3 verify_driver_parity.py "$RUNNER_TEMP/ghostrun-blood" --wisphelm "$RUNNER_TEMP/wisphelm" --chrome "$WISPHELM_CHROME"
+      - name: Verify complex registration, timeout, disabled action, concurrent private profiles and MCP
+        run: |
+          cmp complex_fixture.py "$GITHUB_WORKSPACE/wisphelm-source-004/experiments/wisphelm-blood/complex_fixture.py"
+          python3 verify_complex_drivers.py "$RUNNER_TEMP/ghostrun-blood" --wisphelm "$RUNNER_TEMP/wisphelm-004" --legacy-wisphelm "$RUNNER_TEMP/wisphelm" --chrome "$WISPHELM_CHROME"

@@ -13,6 +13,7 @@ Track [issue #61](https://github.com/TechBuiltBySharan/ghostrun/issues/61). Keep
 | 0.0.4 | Browser adapter first slice | Reuse Playwright with explicit local fixture, navigate/click/fill/assert, browser failure and screenshot evidence, browser absent/timeout fails; no auto-heal in CI. |
 | 0.0.7 | Mixed named suites | Typed API/browser cases, repeatable one-report suite, stable screenshot indexing, legacy compatibility and failed independent case aggregation. |
 | 0.0.10 | Wisphelm optional driver | Actual mixed named suite + fixed MCP startup with same pinned sandboxed Chromium on both browser paths, strict normalized 0.0.3 contract and evidence; Playwright remains default. |
+| 0.0.11 | Bounded complex actionability verification | Explicit 0.0.4 driver; 24-step mixed registration success with delayed controls, wrong price, unavailable/disabled control failure, concurrent private profiles and MCP; retain legacy/default options. |
 | Next | Wider browser parity | Compare larger real equivalent workloads, cross-browser/device portability and installed driver provisioning. |
 | 0.0.8 | Deterministic process/MCP integration | Fixed project, registered suite tools and verified run summary; native legacy MCP stdio, actual passing/failing/empty fixture and official SDK test; no model. |
 | Next | Integrations and protocol maturity | Paperclip in actual installation, modern MCP lifecycle and cancellation; no paid API usage required for deterministic checks. |

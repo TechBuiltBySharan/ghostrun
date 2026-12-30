@@ -58,14 +58,14 @@ def invoke(*a,code=0,env=None):
 
 def run(flow,code,adapter=bridge,env=None):
     m=invoke('browser:run',project,node,adapter,flow,code=code,env=env)
-    assert m['version']=='0.0.10' and m['suiteName']=='browser' and m['report']['success'] is (code==0)
+    assert m['version']=='0.0.11' and m['suiteName']=='browser' and m['report']['success'] is (code==0)
     assert invoke('show',project,m['runId'])==m
     xml=ET.parse(store/'runs'/m['runId']/'junit.xml').getroot();assert int(xml.attrib['failures'])==int(code!=0)
     return m
 
 def mixed_run(name,code,adapter=bridge,env=None,counts=None):
     m=invoke('suite:run',project,name,node,adapter,code=code,env=env)
-    assert m['version']=='0.0.10' and m['suiteName']==name and m['report']['success'] is (code==0)
+    assert m['version']=='0.0.11' and m['suiteName']==name and m['report']['success'] is (code==0)
     assert invoke('show',project,m['runId'])==m
     xml=ET.parse(store/'runs'/m['runId']/'junit.xml').getroot()
     if counts:

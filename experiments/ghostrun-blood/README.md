@@ -1,4 +1,4 @@
-# GhostRun Blood experiment (0.0.10)
+# GhostRun Blood experiment (0.0.11)
 
 **Research prototype, not a replacement for GhostRun.** The existing CLI, npm package, browser automation, and release workflow stay unchanged. This is an isolated Linux native QA runner pinned to Blood 0.0.26 (x86-64 tested; ARM64 CI gate is experimental). The compiler is pre-alpha and its HTTPS/TLS/crypto are unaudited. No production traffic, credentials or HTTPS are supported here.
 
@@ -112,6 +112,20 @@ The 0.0.3 normalized owned-flow contract has the same JSON plan/evidence fields 
 
 `verify_driver_parity.py` runs actual CLI suites twice, then an intentional failure, redirect refusal, invalid selector, version and malformed evidence cases; it checks ordered results, persistent JSON/JUnit, private screenshots and MCP startup driver selections. The dedicated Linux x86-64 CI uses the pinned dependencies and browser sandbox. This is a semantic slice, not a claim of full Playwright parity or speed. ARM64 browser, Windows/macOS, browser-wide hostile-page isolation, and larger workloads remain unverified.
 
+## Complex registration and versioned Wisphelm 0.0.4 (0.0.11)
+
+The 0.0.4 driver is explicitly selected, not a silent replacement for 0.0.3:
+
+```sh
+ghostrun-blood suite:run PROJECT smoke --wisphelm-v0.0.4 /absolute/wisphelm /absolute/chrome-headless-shell
+```
+
+The CLI requires **exact** 0.0.4 handshake before any suite case runs. The 0.0.3 option and default Playwright remain available. The normalized plan and result format, fixture-only restrictions, sandboxed pinned Chromium 159.0.8154.112, bounded private screenshot copying, and retained profile rules are unchanged. A private per-browser-case version marker records the chosen Wisphelm version. Browser and MCP invocations also accept the explicit versioned driver. A different version is refused, never automatically substituted.
+
+The shared `complex_fixture.py` synthetic registration flow has 24 UI steps with invalid email correction, delayed insertion and readonly access-code fields, dynamic quantities and price, a delayed enabled confirm action, confirmation and exactly one receipt. The harness uses real CLI mixed suites (API–UI–API) through pinned Playwright and 0.0.4, verifies all 24 passing steps and independent APIs, wrong-price failure at step 15, missing control failure at step 18, disabled action failure at step 16, later skips and private PNGs. Two concurrent Wisphelm cases share a project but verify distinct fictional names, private roots and persisted run IDs. A fixed MCP startup executes the same registered suite. This is bounded synthetic actionability parity, not full selector/wait/site parity, load benchmarking, arbitrary credentials, or production readiness.
+
+The complex fixture is shared with the Wisphelm proof. Its CI uses the exact 0.0.4 source commit `1e2e88eb08fab282e7a67a47487fe7d18f6fdbc9` and the existing 0.0.3 compatibility proof, separately compiled with pinned Blood. Only Linux x86-64 real browser parity is claimed after green CI; other platforms and real-world broad support remain future gates.
+
 ## Deterministic agents and CI (0.0.8)
 
 For Paperclip or any process runner, invoke `ghostrun-blood suite:run PROJECT NAME` (add explicitly trusted Node/bridge paths for mixed suites). Exit 0 means every case passed, 1 means failed/empty, 2 means invalid usage or evidence I/O. JSON on stdout supplies the run ID, and the persisted JUnit and manifest can be inspected with `show`. No model or API key is needed.
@@ -137,7 +151,7 @@ blood check
 blood test
 blood lint
 blood build -o ghostrun_blood
-./ghostrun_blood --version     # 0.0.10
+./ghostrun_blood --version     # 0.0.11
 python3 verify.py ./ghostrun_blood
 python3 verify_project.py ./ghostrun_blood
 ```

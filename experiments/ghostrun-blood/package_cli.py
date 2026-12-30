@@ -14,7 +14,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-VERSION = "0.0.10"
+VERSION = "0.0.11"
 BLOOD = "0.0.26"
 BLOOD_COMMIT = "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
 ROOT = Path(__file__).resolve().parent

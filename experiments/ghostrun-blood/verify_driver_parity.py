@@ -85,7 +85,7 @@ def invoke(*args,code=0):
 
 
 def report(manifest,code,driver,scenario,*,expected_steps=True):
-    assert manifest["version"]=="0.0.10"
+    assert manifest["version"]=="0.0.11"
     result=manifest["report"];assert result["success"] is (code==0)
     store=project/".ghostrun-blood"/"runs"/manifest["runId"]
     assert json.loads((store/"manifest.json").read_text())==manifest
