@@ -2,7 +2,7 @@ namespace ghostrun_blood
 
 // Dedicated project storage; never touches the existing GhostRun .ghostrun directory.
 const PROJECT_MARKER: str = "{\"schemaVersion\":1,\"product\":\"ghostrun-blood\"}\n"
-const VERSION: str = "0.0.9"
+const VERSION: str = "0.0.10"
 
 struct Project { base: str, root: str, runs: str, suites: str }
 enum ProjectError { Invalid { detail: str } }
@@ -397,7 +397,7 @@ fn is_project_command(cmd: str) -> bool {
 }
 
 fn project_usage() needs { std.sys.Stdio } fails { ProjectError } {
-    emit("GhostRun Blood $VERSION (experimental)\ninit PROJECT\nrun PROJECT [FLOW_JSON ...]\nsuite:create PROJECT NAME FLOW_JSON ...\nsuite:create-mixed PROJECT NAME api:FLOW_JSON browser:FLOW_JSON ...\nsuite:run PROJECT NAME [NODE_ABS BRIDGE_ABS]\nsuite:list PROJECT\nbrowser:run PROJECT NODE_ABS BRIDGE_ABS [FLOW_JSON ...]\nmcp:serve PROJECT [NODE_ABS BRIDGE_ABS]\nhistory PROJECT\nshow PROJECT RUN_ID\nAll flow paths are project-relative. Existing files and runs are never replaced.")?
+    emit("GhostRun Blood $VERSION (experimental)\ninit PROJECT\nrun PROJECT [FLOW_JSON ...]\nsuite:create PROJECT NAME FLOW_JSON ...\nsuite:create-mixed PROJECT NAME api:FLOW_JSON browser:FLOW_JSON ...\nsuite:run PROJECT NAME [DRIVER_ARGS]\nsuite:list PROJECT\nbrowser:run PROJECT DRIVER_ARGS [FLOW_JSON ...]\nmcp:serve PROJECT [DRIVER_ARGS]\nhistory PROJECT\nshow PROJECT RUN_ID\nDRIVER_ARGS: NODE_ABS BRIDGE_ABS (Playwright default) or --playwright-pinned NODE_ABS BRIDGE_ABS CHROME_ABS or --wisphelm-v0.0.3 WISPHELM_ABS CHROME_ABS. All flow paths are project-relative. Existing files and runs are never replaced.")?
 }
 
 fn project_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.sys.Process, std.sys.Env } fails { ProjectError } {
@@ -406,30 +406,32 @@ fn project_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys
     if args.len() < 2 { fail ProjectError.Invalid { detail: "Project path required; use --help" } }
     if cmd == "init" && args.len() == 2 { init_project(args[1])?; return 0 }
     let p = open_project(args[1])?
-    if cmd == "mcp:serve" && (args.len() == 2 || args.len() == 4) {
-        let tools: Option<BrowserTools> = if args.len() == 4 { .Some(BrowserTools { node:trusted_program(args[2])?,bridge:trusted_program(args[3])? }) } else { .None }
+    if cmd == "mcp:serve" {
+        let tools: Option<BrowserTools> = if args.len() > 2 { .Some(browser_tools(args[2..args.len()])?) } else { .None }
         return mcp_serve(p,tools)?
     }
     if cmd == "browser:run" && args.len() >= 4 {
-        let tools = BrowserTools { node: trusted_program(args[2])?, bridge: trusted_program(args[3])? }
-        return persistent_browser_run(p, tools, args[4..args.len()])?
+        let end = 2+driver_arity(args[2])
+        if args.len() < end { fail ProjectError.Invalid { detail:"Invalid browser runtime arguments" } }
+        let tools = browser_tools(args[2..end])?
+        return persistent_browser_run(p, tools, args[end..args.len()])?
     }
     if cmd == "run" { return persistent_run(p, "adhoc", args[2..args.len()])? }
     if cmd == "suite:create" && args.len() >= 4 { create_suite(p, args[2], args[3..args.len()])?; return 0 }
     if cmd == "suite:list" && args.len() == 2 { list_suites(p)?; return 0 }
     if cmd == "suite:create-mixed" && args.len() >= 4 { create_mixed_suite(p,args[2],args[3..args.len()])?; return 0 }
-    if cmd == "suite:run" && (args.len() == 3 || args.len() == 5) {
+    if cmd == "suite:run" && args.len() >= 3 {
         let schema = suite_schema(p,args[2])?
         if schema == 1 && args.len() == 3 {
             let saved = load_suite(p,args[2])?
             return persistent_run(p,saved.name,saved.flows.view_of())?
         }
-        if schema == 2 && args.len() == 5 {
+        if schema == 2 && args.len() > 3 {
             let saved = load_mixed_suite(p,args[2])?
-            let tools = BrowserTools { node:trusted_program(args[3])?,bridge:trusted_program(args[4])? }
+            let tools = browser_tools(args[3..args.len()])?
             return persistent_mixed_run(p,tools,saved)?
         }
-        fail ProjectError.Invalid { detail: "Mixed suites require explicit trusted Node and bridge arguments; API suites take only the name" }
+        fail ProjectError.Invalid { detail: "Mixed suites require explicit trusted browser driver arguments; API suites take only the name" }
     }
     if cmd == "history" && args.len() == 2 { list_history(p)?; return 0 }
     if cmd == "show" && args.len() == 3 { emit(std.json.encode(read_run(p, args[2])?))?; return 0 }

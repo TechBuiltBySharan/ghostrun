@@ -49,7 +49,7 @@ def tool(proc,name,args=None,id=5):
     return r
 def init(proc):
     a=request(proc,'initialize',{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}},'hello')
-    assert a['result']['protocolVersion']=='2025-11-25' and a['result']['serverInfo']['version']=='0.0.9'
+    assert a['result']['protocolVersion']=='2025-11-25' and a['result']['serverInfo']['version']=='0.0.10'
     send(proc,{'jsonrpc':'2.0','method':'notifications/initialized'})
 def evidence(r,success,counts):
     x=r['structuredContent'];assert x['success'] is success

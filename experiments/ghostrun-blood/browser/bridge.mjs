@@ -2,6 +2,7 @@
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const fail = (msg) => { throw new Error(msg); };
 const allowed = new Set(['navigate','click','fill','assert:text','assert:title','assert:url','assert:element']);
@@ -25,8 +26,11 @@ async function execute(plan, screenshotPath) {
   let browser, context, page, failure='', screenshot='', blocked=false;
   const stepResult=(s,i,status,error='',beg=performance.now())=>({index:i+1,id:s.id,action:s.kind,status,durationMs:Math.max(0,Math.floor(performance.now()-beg)),httpStatus:0,error});
   try {
-    browser=await chromium.launch({headless:true,timeout:15000});
-    context=await browser.newContext({serviceWorkers:'block',acceptDownloads:false});
+    const pinned=process.env.GHOSTRUN_BLOOD_PINNED_CHROME;
+    if(pinned && (!pinned.startsWith('/') || basename(pinned)!=='chrome-headless-shell' ||
+       !/^Google Chrome for Testing 159\.0\.8154\.112\s*$/.test(execFileSync(pinned,['--version'],{encoding:'utf8',timeout:3000,maxBuffer:4096})))) fail('Wrong trusted pinned Chromium');
+    browser=await chromium.launch({headless:true,timeout:15000,...(pinned?{executablePath:pinned,chromiumSandbox:true}:{})});
+    context=await browser.newContext({serviceWorkers:'block',acceptDownloads:false,...(pinned?{viewport:{width:800,height:600},deviceScaleFactor:1}:{})});
     await context.route('**/*',async route=>{
       let ok=false;
       try{ok=new URL(route.request().url()).origin===plan.origin;}catch{}

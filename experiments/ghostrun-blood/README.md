@@ -1,4 +1,4 @@
-# GhostRun Blood experiment (0.0.9)
+# GhostRun Blood experiment (0.0.10)
 
 **Research prototype, not a replacement for GhostRun.** The existing CLI, npm package, browser automation, and release workflow stay unchanged. This is an isolated Linux native QA runner pinned to Blood 0.0.26 (x86-64 tested; ARM64 CI gate is experimental). The compiler is pre-alpha and its HTTPS/TLS/crypto are unaudited. No production traffic, credentials or HTTPS are supported here.
 
@@ -97,6 +97,21 @@ Typed case entries are validated before saving (no execution). A v2 named suite 
 
 Cases execute in order; a failing case skips its own later steps but does not prevent other independent cases. The aggregate is green only when every case succeeds. JSON and JUnit share the same ordered cases; screenshots use the 1-based case index (e.g. `browser-2.png` for the second case), even when API cases precede browser cases. Timestamped separate runs, evidence verification, and exclusive append-only storage are shared across legacy and mixed modes. The present adapter launches a fresh browser per browser case; warm pooling, cross-case state and parallel execution are future work.
 
+## Optional native Wisphelm driver (0.0.10)
+
+Playwright remains the default. For the narrow seven-step trusted synthetic fixture, explicitly select Wisphelm **0.0.3** built from source commit `9c3e7b4e17abb102a7b59ef78c348bef1406a13f` of the separate experiment. Use the exact official Linux x86-64 Chrome for Testing headless shell **159.0.8154.112** (archive digest `698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802`). Wisphelm owns its fresh sandbox-enabled Chrome instance and profile; no Node runtime is required by the native driver. The GhostRun process checks the driver version before running; the driver checks browser version. Version output is not authenticity proof. Use only trusted, separately verified binaries.
+
+```sh
+ghostrun-blood suite:run PROJECT smoke --wisphelm-v0.0.3 /absolute/wisphelm /absolute/chrome-headless-shell
+ghostrun-blood suite:run PROJECT smoke --playwright-pinned /absolute/node /absolute/bridge.mjs /absolute/chrome-headless-shell
+```
+
+The second command uses the **same** pinned sandbox-enabled Chrome and 800x600 viewport at scale 1, with Playwright 1.61.1. It is a comparison mode separate from the legacy explicit Node/bridge invocation. Both options also work as explicit driver arguments before flow paths in `browser:run` and at startup in `mcp:serve`. No flow or MCP caller can select an executable or pass new browser flags.
+
+The 0.0.3 normalized owned-flow contract has the same JSON plan/evidence fields as the Playwright bridge, but Wisphelm currently accepts only one literal loopback `/index` navigation (or `/redirect` for a negative test), simple ID selectors, ASCII step IDs and bounded typed literals. Unsupported plans fail before profile creation; no fallback. Native runner validates status, ordered step evidence and exact screenshot path and PNG signature. Wisphelm writes a PNG under its new private root; GhostRun copies only a bounded, non-symlink PNG from a canonical owned directory into the usual private `browser-N.png` run artifact. Profiles/evidence are retained under a fresh private `/tmp/ghostrun-blood-wisphelm-*`; a private marker in each run identifies the exact root. Nothing is automatically deleted. Only trusted inert test fixtures, no credentials, arbitrary URLs, selectors or JS; forced external termination remains unverified.
+
+`verify_driver_parity.py` runs actual CLI suites twice, then an intentional failure, redirect refusal, invalid selector, version and malformed evidence cases; it checks ordered results, persistent JSON/JUnit, private screenshots and MCP startup driver selections. The dedicated Linux x86-64 CI uses the pinned dependencies and browser sandbox. This is a semantic slice, not a claim of full Playwright parity or speed. ARM64 browser, Windows/macOS, browser-wide hostile-page isolation, and larger workloads remain unverified.
+
 ## Deterministic agents and CI (0.0.8)
 
 For Paperclip or any process runner, invoke `ghostrun-blood suite:run PROJECT NAME` (add explicitly trusted Node/bridge paths for mixed suites). Exit 0 means every case passed, 1 means failed/empty, 2 means invalid usage or evidence I/O. JSON on stdout supplies the run ID, and the persisted JUnit and manifest can be inspected with `show`. No model or API key is needed.
@@ -122,7 +137,7 @@ blood check
 blood test
 blood lint
 blood build -o ghostrun_blood
-./ghostrun_blood --version     # 0.0.9
+./ghostrun_blood --version     # 0.0.10
 python3 verify.py ./ghostrun_blood
 python3 verify_project.py ./ghostrun_blood
 ```

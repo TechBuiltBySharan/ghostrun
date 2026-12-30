@@ -23,7 +23,7 @@ args = parser.parse_args()
 base = Path(tempfile.mkdtemp(prefix="ghostrun-package-"))
 script = Path(__file__).resolve().with_name("package_cli.py")
 install = args.new_install_directory.absolute()
-version = "0.0.9"
+version = "0.0.10"
 
 
 def package_command(*arguments, code=0):

@@ -4,7 +4,7 @@ namespace ghostrun_blood
 struct BrowserStep { id: str, kind: str, url: str = "", selector: str = "", value: str = "" }
 @derive(std.Json)
 struct BrowserPlan { name: str, origin: str, steps: Vec<BrowserStep> }
-struct BrowserTools { node: str, bridge: str }
+struct BrowserTools { node: str, bridge: str, chrome: str = "", wisphelm: bool = false }
 
 fn browser_value(node: std.json.Value, field_name: str, required_nonempty: bool) -> str fails { InvalidFlow } {
     let val = unique_field(node, field_name)?.as_str() ?? fail InvalidFlow.Invalid
@@ -61,17 +61,142 @@ fn browser_plan(text: str) -> BrowserPlan fails { InvalidFlow } {
 }
 
 fn trusted_program(path: str) -> str needs { std.sys.Fs } fails { ProjectError } {
-    if !path.starts_with("/") { fail ProjectError.Invalid { detail: "Explicit absolute path to trusted Node/bridge required (Linux experiment)" } }
+    if !path.starts_with("/") { fail ProjectError.Invalid { detail: "Explicit absolute path to trusted browser tool required (Linux experiment)" } }
     let resolved = std.sys.Fs.resolve(path) ?? fail ProjectError.Invalid { detail: "Cannot resolve trusted executable or bridge" }
     let info = std.sys.Fs.stat(resolved) ?? fail ProjectError.Invalid { detail: "Trusted executable or bridge missing" }
     if info.kind != .File { fail ProjectError.Invalid { detail: "Trusted executable or bridge not a file" } }
     resolved
 }
 
+// CLI-only driver selection, never sourced from flow JSON or an MCP tool call.
+fn driver_arity(first: str) -> u64 {
+    if first == "--wisphelm-v0.0.3" { 3 } else if first == "--playwright-pinned" { 4 } else { 2 }
+}
+
+fn browser_tools(args: [str]) -> BrowserTools needs { std.sys.Fs, std.sys.Process } fails { ProjectError } {
+    if args.len() < 2 || args.len() != driver_arity(args[0]) { fail ProjectError.Invalid { detail: "Invalid browser runtime arguments" } }
+    if args[0] == "--wisphelm-v0.0.3" {
+        let binary = trusted_program(args[1])?
+        let chrome = trusted_program(args[2])?
+        if !chrome.ends_with("/chrome-headless-shell") { fail ProjectError.Invalid { detail: "Expected trusted Chrome for Testing headless shell" } }
+        let version = std.sys.command(binary)
+        std.sys.arg(mut version,"--version")
+        version.env = .Some([])
+        std.sys.timeout(mut version,3_000_000_000)
+        let report = std.sys.Process.run_status(version) ?? fail ProjectError.Invalid { detail: "Cannot query Wisphelm version" }
+        if !(report.status is .Code { code:0 }) || report.stdout != "0.0.3\n" { fail ProjectError.Invalid { detail: "Wisphelm 0.0.3 driver required" } }
+        return BrowserTools { node:binary,bridge:"",chrome,wisphelm:true }
+    }
+    if args[0] == "--playwright-pinned" {
+        let chrome = trusted_program(args[3])?
+        if !chrome.ends_with("/chrome-headless-shell") { fail ProjectError.Invalid { detail: "Expected trusted Chrome for Testing headless shell" } }
+        return BrowserTools { node:trusted_program(args[1])?,bridge:trusted_program(args[2])?,chrome }
+    }
+    BrowserTools { node:trusted_program(args[0])?,bridge:trusted_program(args[1])? }
+}
+
+fn wisp_literal(text: str, max: u64) -> bool {
+    if text.len() > max || text.contains("{{") { return false }
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b < 32u8 || b == 127u8 { return false }
+    }
+    true
+}
+
+fn wisp_id(text: str) -> bool {
+    if text.is_empty() || text.len() > 64 { return false }
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+        if !alpha && !(i > 0 && ((b >= '0' && b <= '9') || b == '-')) { return false }
+    }
+    true
+}
+
+// Version 0.0.3 normalized owned-flow contract, narrow subset of Playwright.
+fn wisp_plan_ok(plan: BrowserPlan) -> bool {
+    if !wisp_literal(plan.name,128) { return false }
+    for i in 0u64..plan.steps.len() {
+        let step = plan.steps[i]
+        if !wisp_id(step.id) || !wisp_literal(step.value,256) { return false }
+        if i == 0 {
+            if step.url != "${plan.origin}/index" && step.url != "${plan.origin}/redirect" { return false }
+        } else if step.kind == "navigate" {
+            return false
+        } else if step.kind == "fill" || step.kind == "click" || step.kind == "assert:element" {
+            if !step.selector.starts_with("#") || !wisp_id(step.selector[1..step.selector.len()]) { return false }
+        }
+    }
+    true
+}
+
+fn private_wisp_root(dir: str, index: u64) -> str needs { std.sys.Fs, std.sys.Random } fails { ProjectError } {
+    let nonce = std.sys.Random.bytes(16) ?? fail ProjectError.Invalid { detail:"OS randomness unavailable" }
+    let root = "/tmp/ghostrun-blood-wisphelm-${std.enc.hex_str(nonce.view_of())}"
+    create_private_dir(root)?
+    let info = std.sys.Fs.stat(root) ?? fail ProjectError.Invalid { detail:"Cannot verify private driver root" }
+    let canonical = std.sys.Fs.resolve(root) ?? fail ProjectError.Invalid { detail:"Cannot resolve private driver root" }
+    if canonical != root || info.kind != .Dir || (info.mode & 63u16) != 0u16 { fail ProjectError.Invalid { detail:"Driver root not private" } }
+    write_private_new(std.path.join(dir,"browser-$index-wisphelm-root.txt"),"$root\n")?
+    root
+}
+
+fn wisp_shot_leaf(relative: str) -> bool {
+    let prefix = "wisphelm-"
+    let suffix = "/failure.png"
+    if !relative.starts_with(prefix) || !relative.ends_with(suffix) || relative.len() != prefix.len()+32+suffix.len() { return false }
+    for i in 0u64..32u64 {
+        let b = relative.byte(prefix.len()+i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+fn copy_wisp_shot(root: str, relative: str, dest: str) -> bool needs { std.sys.Fs } {
+    if !wisp_shot_leaf(relative) { return false }
+    let leaf = relative[0..relative.len()-"/failure.png".len()].clone()
+    let source_dir = std.path.join(root,leaf)
+    let st = std.sys.Fs.stat(source_dir) ?? return false
+    if st.kind != .Dir || (st.mode & 63u16) != 0u16 { return false }
+    if (std.sys.Fs.resolve(source_dir) ?? return false) != source_dir { return false }
+    let source = std.path.join(root,relative)
+    let data = std.sys.Fs.read_regular_bounded_nofollow(source,5*1024*1024) ?? return false
+    let bytes = data.view_of()
+    if !png_signature(bytes) { return false }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(dest),.CreateNew,384) ?? return false
+    defer { std.sys.Fs.close_quiet(move fd) }
+    std.sys.Fs.write_all(fd,bytes) ?? return false
+    std.sys.Fs.sync(fd,.Stable) ?? return false
+    true
+}
+
+fn strict_keys(v: std.json.Value, names: [str]) -> bool {
+    if !keys_ok(v,names) { return false }
+    for key in names { if !has_key(v,key) { return false } }
+    true
+}
+
+fn driver_shape(text: str) -> bool {
+    let value = std.json.Value.parse(text) ?? return false
+    if !strict_keys(value,["name","passed","error","durationMs","steps","screenshot"]) { return false }
+    let steps = field(value,"steps")
+    if !steps.is_array() || steps.len() > 24 { return false }
+    for i in 0u64..steps.len() {
+        let item = steps.at(i) ?? return false
+        if !strict_keys(item,["index","id","action","status","durationMs","httpStatus","error"]) { return false }
+    }
+    true
+}
+
+fn png_signature(bytes: [u8]) -> bool {
+    bytes.len > 8 && bytes[0] == 137u8 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' && bytes[4] == 13u8 && bytes[5] == 10u8 && bytes[6] == 26u8 && bytes[7] == 10u8
+}
+
 fn screenshot_ok(path: str) -> bool needs { std.sys.Fs } {
     let data = std.sys.Fs.read_regular_bounded_nofollow(path, 5*1024*1024) ?? return false
     let bytes = data.view_of()
-    bytes.len() > 8 && bytes[0] == 137u8 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' && bytes[4] == 13u8 && bytes[5] == 10u8 && bytes[6] == 26u8 && bytes[7] == 10u8
+    png_signature(bytes)
 }
 
 fn bridge_result_valid(plan: BrowserPlan, result: CaseResult, code: u8) -> bool {
@@ -90,30 +215,40 @@ fn bridge_result_valid(plan: BrowserPlan, result: CaseResult, code: u8) -> bool 
     result.passed == !failed && result.error.is_empty() == !failed
 }
 
-fn browser_run_file(p: Project, tools: BrowserTools, relative: str, dir: str, index: u64) -> CaseResult needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+fn browser_run_file(p: Project, tools: BrowserTools, relative: str, dir: str, index: u64) -> CaseResult needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } {
     let path = flow_path(p,relative) ?? return case_fail(relative,"Unsafe or missing browser flow")
     let text = read_private(path,1024*1024) ?? return case_fail(relative,"Cannot read bounded browser flow")
     let plan = browser_plan(text) ?? return case_fail(relative,"Invalid or unsupported local browser flow")
     let leaf: str = "browser-$index.png"
     let screenshot = std.path.join(dir,leaf)
+    if tools.wisphelm && !wisp_plan_ok(plan) { return case_fail(plan.name,"Unsupported Wisphelm 0.0.3 fixture plan") }
+    let root = if tools.wisphelm { private_wisp_root(dir,index) ?? return case_fail(plan.name,"Cannot create private Wisphelm root") } else { "" }
     let cmd = std.sys.command(tools.node)
-    std.sys.arg(mut cmd,tools.bridge)
-    std.sys.arg(mut cmd,std.json.encode(plan))
-    std.sys.arg(mut cmd,screenshot)
+    if tools.wisphelm {
+        for value in ["owned-flow",tools.chrome.clone(),root.clone(),std.json.encode(plan)] { std.sys.arg(mut cmd,value) }
+    } else {
+        for value in [tools.bridge.clone(),std.json.encode(plan),screenshot.clone()] { std.sys.arg(mut cmd,value) }
+    }
     std.sys.timeout(mut cmd,60_000_000_000)
     // Inherit only non-secret runtime/browser location settings, not arbitrary provider/API keys.
     let environment: Vec<str> = []
     for key in ["PATH","HOME","TMPDIR","TMP","TEMP","XDG_CACHE_HOME","PLAYWRIGHT_BROWSERS_PATH","USERPROFILE","SystemRoot"] {
         if std.sys.Env.var(key) is .Some(value) { environment.push("$key=$value") }
     }
+    if !tools.wisphelm && !tools.chrome.is_empty() { environment.push("GHOSTRUN_BLOOD_PINNED_CHROME=${tools.chrome}") }
     cmd.env = .Some(environment)
     let output = std.sys.Process.run_status(cmd) ?? return case_fail(plan.name,"Browser bridge could not launch or timed out")
     let code = match output.status { .Code { code } => code, _ => return case_fail(plan.name,"Browser bridge terminated unexpectedly") }
     if output.stdout.len() > 128*1024 { return case_fail(plan.name,"Browser bridge output too large") }
+    if !driver_shape(output.stdout) { return case_fail(plan.name,"Browser bridge returned invalid evidence") }
     let result = std.json.decode<CaseResult>(output.stdout) ?? return case_fail(plan.name,"Browser bridge returned invalid evidence")
     if !bridge_result_valid(plan,result,code) { return case_fail(plan.name,"Browser bridge status/evidence mismatch") }
     if !result.screenshot.is_empty() {
-        if result.passed || result.screenshot != leaf || !screenshot_ok(screenshot) { return case_fail(plan.name,"Browser screenshot evidence invalid") }
+        if result.passed { return case_fail(plan.name,"Browser screenshot evidence invalid") }
+        if tools.wisphelm {
+            if !copy_wisp_shot(root,result.screenshot,screenshot) { return case_fail(plan.name,"Browser screenshot evidence invalid") }
+            result.screenshot = leaf
+        } else if result.screenshot != leaf || !screenshot_ok(screenshot) { return case_fail(plan.name,"Browser screenshot evidence invalid") }
     }
     result
 }
