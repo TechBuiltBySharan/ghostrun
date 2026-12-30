@@ -1,18 +1,20 @@
 /** Real disposable MySQL fixture service only. Never run against existing application data. */
 import { describe, test, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DatabaseManager } from '../../packages/database/src/manager';
-import { parseMysqlFixtureUrl } from '../../mysql-readonly';
+import { parseMysqlFixtureUrl, runMysqlReadOnlyQuery } from '../../mysql-readonly';
 
 const fixtureUrl = process.env.GHOSTRUN_MYSQL_TEST_URL;
 const suite = fixtureUrl ? describe : describe.skip;
 suite('MySQL fixture through exact built CLI', () => {
-  test('read-only queries, assertion failure and forbidden mutation are fail-closed', () => {
+  test('read-only queries, assertion failure and forbidden mutation are fail-closed', async () => {
     const opts = parseMysqlFixtureUrl(fixtureUrl!);
     if (opts.database !== 'ghostrun_fixture' || opts.user !== 'ghostrun_reader') throw new Error('Refusing non-fixture database/user');
+    const direct = await runMysqlReadOnlyQuery('GHOSTRUN_MYSQL_TEST_URL', 'SELECT id FROM contacts WHERE tenant_id = ?', ['alpha']);
+    expect(direct).toEqual([{id:'mine'}]);
     const home = mkdtempSync(join(tmpdir(), 'ghostrun-mysql-cli-'));
     const project = join(home, '.ghostrun');
     for (const d of ['data','profiles','screenshots','sessions']) mkdirSync(join(project,d), {recursive:true});
@@ -39,8 +41,15 @@ suite('MySQL fixture through exact built CLI', () => {
       const env={...process.env,HOME:home,USERPROFILE:home,ANTHROPIC_API_KEY:'',GHOSTRUN_QUIET:'1'};
       try {stdout=execFileSync(process.execPath,[cli,'suite:run',name,'--profile','mysql-fixture','--ci','--no-ai','--reporter','junit','--output',report],{cwd:home,env,encoding:'utf8',timeout:30000});}
       catch(e) { const error=e as {status?:number;stdout?:string;stderr?:string};status=error.status ?? -1;stdout=String(error.stdout??'');stderr=String(error.stderr??'');}
-      expect(status).toBe(expected);
-      const xml=readFileSync(report,'utf8');
+      const xml=existsSync(report) ? readFileSync(report,'utf8') : '';
+      // Deliberately synthetic fixture. Preserve a useful failure diagnosis while
+      // explicitly redacting credential values and connection URLs before output.
+      if (status !== expected) {
+        let detail = (stdout + '\n' + stderr + '\n' + xml);
+        for (const part of [fixtureUrl!, opts.password]) detail = detail.split(part).join('[REDACTED]');
+        detail = detail.replace(/mysql:\/\/[^\s<>"']+/g, '[REDACTED]');
+        throw new Error(`Fixture suite ${name} exit ${status} (expected ${expected}): ${detail.slice(-4500)}`);
+      }
       expect(xml).toMatch(/<testcase/);
       expect(xml.includes('failure')).toBe(true);
       if(expected===0) expect(xml).toMatch(/failures="0"/); else expect(xml).toMatch(/failures="1"/);
