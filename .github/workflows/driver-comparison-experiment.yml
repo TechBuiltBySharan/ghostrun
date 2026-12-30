@@ -82,3 +82,25 @@ jobs:
           blood build -o "$RUNNER_TEMP/wisphelm-blood-v004"
       - name: Verify complex actual GhostRun suites with both drivers
         run: python3 experiments/regular-comparison/verify_complex.py --node "$(command -v node)" --cli "$PWD/ghostrun.js" --chrome "$COMPARISON_CHROME" --wisphelm "$RUNNER_TEMP/wisphelm-blood-v004"
+      - name: Build exact Blood GhostRun 0.0.11 for the Mythkeel chooser
+        uses: actions/checkout@v5
+        with:
+          ref: 4a272ac0f6198600ac483a87fa486c7caf8c9329
+          path: .mythkeel-blood
+          persist-credentials: false
+      - name: Build and prepare pinned Blood browser bridge
+        working-directory: .mythkeel-blood/experiments/ghostrun-blood
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          test "$(git rev-parse HEAD)" = 4a272ac0f6198600ac483a87fa486c7caf8c9329
+          blood pkg fetch
+          blood check
+          blood build -o "$RUNNER_TEMP/ghostrun-blood"
+          (cd browser && npm ci)
+      - name: Verify Mythkeel chooser preflights and actual four-way mixed suites
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 experiments/regular-comparison/verify_chooser.py --live \
+            --node "$(realpath "$(command -v node)")" --regular-cli "$PWD/ghostrun.js" \
+            --blood-cli "$RUNNER_TEMP/ghostrun-blood" --bridge "$PWD/.mythkeel-blood/experiments/ghostrun-blood/browser/bridge.mjs" \
+            --chrome "$COMPARISON_CHROME" --wisphelm "$RUNNER_TEMP/wisphelm-blood-v004"

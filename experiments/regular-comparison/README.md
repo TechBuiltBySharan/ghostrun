@@ -74,3 +74,11 @@ CLI/Playwright default, released artifacts, and master remain unchanged.
 
 Exact v0.0.4 source: `1e2e88eb08fab282e7a67a47487fe7d18f6fdbc9`.
 The original opt-in v0.0.3 simple fixture remains independently exercised.
+
+## Mythkeel chooser
+
+For one interactive or scripted way to select all four experimental runner/driver
+combinations, see [Mythkeel setup and demo](MYTHKEEL.md). The helper validates
+explicit local builds and executes a real mixed API/browser/API demo, retaining
+separate JSON/JUnit with checked pass/fail evidence; it never downloads tools or
+changes an existing project. The released GhostRun CLI remains unchanged.
