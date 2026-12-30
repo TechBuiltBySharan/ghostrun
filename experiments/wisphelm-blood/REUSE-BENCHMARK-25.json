@@ -1,0 +1,272 @@
+{
+  "kind": "standalone native same parent process, not GhostRun CLI",
+  "fixtureSha256": "66d33dfb4602cb0810bca80a0a23bf460e90fa88071e40f889f926b5309a6dfb",
+  "chrome": "159.0.8154.112",
+  "sandbox": true,
+  "viewport": [
+    800,
+    600
+  ],
+  "trials": [
+    {
+      "kind": "fresh",
+      "phase": "preflight",
+      "order": 1,
+      "count": 5,
+      "wallSeconds": 2.1903300919999538,
+      "processWallSeconds": 2.1857499090000374,
+      "closureVerificationSeconds": 0.00458018299991636,
+      "casesPerSecond": 2.282760949257006,
+      "passed": 5,
+      "failed": 0,
+      "steps": 35,
+      "browserLaunches": 5,
+      "closedBrowsers": 5,
+      "contexts": 5,
+      "disposedContexts": 5,
+      "httpPaths": {
+        "/index": 5
+      },
+      "hostLoadStart": [
+        0.8349609375,
+        0.77392578125,
+        0.3935546875
+      ],
+      "hostLoadEnd": [
+        1.0087890625,
+        0.81103515625,
+        0.40771484375
+      ]
+    },
+    {
+      "kind": "reuse",
+      "phase": "preflight",
+      "order": 2,
+      "count": 5,
+      "wallSeconds": 0.9428277350000371,
+      "processWallSeconds": 0.9420762500000137,
+      "closureVerificationSeconds": 0.0007514850000234219,
+      "casesPerSecond": 5.303195710507819,
+      "passed": 5,
+      "failed": 0,
+      "steps": 35,
+      "browserLaunches": 1,
+      "closedBrowsers": 1,
+      "contexts": 5,
+      "disposedContexts": 5,
+      "httpPaths": {
+        "/index": 5
+      },
+      "hostLoadStart": [
+        1.0087890625,
+        0.81103515625,
+        0.40771484375
+      ],
+      "hostLoadEnd": [
+        1.0087890625,
+        0.81103515625,
+        0.40771484375
+      ]
+    },
+    {
+      "kind": "reuse",
+      "phase": "measure",
+      "order": 3,
+      "count": 25,
+      "wallSeconds": 3.588332711000021,
+      "processWallSeconds": 3.5873855909999293,
+      "closureVerificationSeconds": 0.0009471200000916724,
+      "casesPerSecond": 6.967023967248798,
+      "passed": 25,
+      "failed": 0,
+      "steps": 175,
+      "browserLaunches": 1,
+      "closedBrowsers": 1,
+      "contexts": 25,
+      "disposedContexts": 25,
+      "httpPaths": {
+        "/index": 25
+      },
+      "hostLoadStart": [
+        1.0087890625,
+        0.81103515625,
+        0.40771484375
+      ],
+      "hostLoadEnd": [
+        1.08837890625,
+        0.8310546875,
+        0.41650390625
+      ]
+    },
+    {
+      "kind": "fresh",
+      "phase": "measure",
+      "order": 4,
+      "count": 25,
+      "wallSeconds": 7.050616520000062,
+      "processWallSeconds": 7.036037269999952,
+      "closureVerificationSeconds": 0.014579250000110733,
+      "casesPerSecond": 3.545789212770826,
+      "passed": 25,
+      "failed": 0,
+      "steps": 175,
+      "browserLaunches": 25,
+      "closedBrowsers": 25,
+      "contexts": 25,
+      "disposedContexts": 25,
+      "httpPaths": {
+        "/index": 25
+      },
+      "hostLoadStart": [
+        1.08837890625,
+        0.8310546875,
+        0.41650390625
+      ],
+      "hostLoadEnd": [
+        1.0009765625,
+        0.81689453125,
+        0.4140625
+      ]
+    },
+    {
+      "kind": "fresh",
+      "phase": "measure",
+      "order": 5,
+      "count": 25,
+      "wallSeconds": 7.892776239999989,
+      "processWallSeconds": 7.880374717999985,
+      "closureVerificationSeconds": 0.012401522000004661,
+      "casesPerSecond": 3.1674532813057468,
+      "passed": 25,
+      "failed": 0,
+      "steps": 175,
+      "browserLaunches": 25,
+      "closedBrowsers": 25,
+      "contexts": 25,
+      "disposedContexts": 25,
+      "httpPaths": {
+        "/index": 25
+      },
+      "hostLoadStart": [
+        1.0009765625,
+        0.81689453125,
+        0.4140625
+      ],
+      "hostLoadEnd": [
+        1.23486328125,
+        0.873046875,
+        0.43701171875
+      ]
+    },
+    {
+      "kind": "reuse",
+      "phase": "measure",
+      "order": 6,
+      "count": 25,
+      "wallSeconds": 3.4586123220000218,
+      "processWallSeconds": 3.4578049020000208,
+      "closureVerificationSeconds": 0.0008074200000010023,
+      "casesPerSecond": 7.228332542787905,
+      "passed": 25,
+      "failed": 0,
+      "steps": 175,
+      "browserLaunches": 1,
+      "closedBrowsers": 1,
+      "contexts": 25,
+      "disposedContexts": 25,
+      "httpPaths": {
+        "/index": 25
+      },
+      "hostLoadStart": [
+        1.23486328125,
+        0.873046875,
+        0.43701171875
+      ],
+      "hostLoadEnd": [
+        1.23486328125,
+        0.873046875,
+        0.43701171875
+      ]
+    },
+    {
+      "kind": "reuse",
+      "phase": "postcheck",
+      "order": 7,
+      "count": 5,
+      "wallSeconds": 0.86342938100006,
+      "processWallSeconds": 0.8393254830000387,
+      "closureVerificationSeconds": 0.024103898000021218,
+      "casesPerSecond": 5.790861545861216,
+      "passed": 5,
+      "failed": 0,
+      "steps": 35,
+      "browserLaunches": 1,
+      "closedBrowsers": 1,
+      "contexts": 5,
+      "disposedContexts": 5,
+      "httpPaths": {
+        "/index": 5
+      },
+      "hostLoadStart": [
+        1.23486328125,
+        0.873046875,
+        0.43701171875
+      ],
+      "hostLoadEnd": [
+        1.45654296875,
+        0.92529296875,
+        0.45654296875
+      ]
+    },
+    {
+      "kind": "fresh",
+      "phase": "postcheck",
+      "order": 8,
+      "count": 5,
+      "wallSeconds": 1.5197062060000235,
+      "processWallSeconds": 1.5163792260000264,
+      "closureVerificationSeconds": 0.003326979999997093,
+      "casesPerSecond": 3.2901096147790048,
+      "passed": 5,
+      "failed": 0,
+      "steps": 35,
+      "browserLaunches": 5,
+      "closedBrowsers": 5,
+      "contexts": 5,
+      "disposedContexts": 5,
+      "httpPaths": {
+        "/index": 5
+      },
+      "hostLoadStart": [
+        1.45654296875,
+        0.92529296875,
+        0.45654296875
+      ],
+      "hostLoadEnd": [
+        1.45654296875,
+        0.92529296875,
+        0.45654296875
+      ]
+    }
+  ],
+  "method": "wall subprocess start through bounded owned group/port closure verification; process start-to-exit recorded separately; one native CLI per batch in both modes; new context/target each case; only browser lifetime differs; counterbalanced pairs, not broad claim",
+  "summary": {
+    "freshWallSeconds": [
+      7.050616520000062,
+      7.892776239999989
+    ],
+    "reuseWallSeconds": [
+      3.588332711000021,
+      3.4586123220000218
+    ],
+    "freshTotalSeconds": 14.943392760000052,
+    "reuseTotalSeconds": 7.046945033000043,
+    "relativeThroughput": 2.120549073395896,
+    "elapsedReductionPercent": 52.84240235013391,
+    "measuredCasesPerMode": 50,
+    "measuredStepsPerMode": 350,
+    "freshBrowserLaunches": 50,
+    "reuseBrowserLaunches": 2,
+    "cleanupNote": "Initial untimed immediate post-exit group check saw a transient owned descendant; corrected verifier to require eventual group and port closure within a bounded five-second gate and include actual closure verification in wall clock. No failed trial counted as measured."
+  }
+}

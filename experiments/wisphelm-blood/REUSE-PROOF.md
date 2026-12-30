@@ -74,13 +74,39 @@ python3 benchmark_reuse.py ./wisphelm-reuse-proof --chrome /absolute/chrome-head
 Identical seven-step fixture bytes (SHA256 `66d33dfb4602cb0810bca80a0a23bf460e90fa88071e40f889f926b5309a6dfb`),
 same sandboxed CfT, same 800x600 viewport; one parent native CLI per batch
 for both modes, same context and typed actions. Two orders are counterbalanced,
-with separate warmup and postcheck. Wall clock includes subprocess start-to-exit,
-browser lifecycle and JSON serialization; fixture/project preparation excluded.
+with separate warmup and postcheck. Wall clock includes subprocess start-to-exit, browser lifecycle and bounded
+owned group/port closure verification; process-only wall is recorded
+separately. Fixture/project preparation excluded.
 Each measured trial validates all steps, exact request count, distinct
 context/target IDs, owned browser count and closed debugging ports/groups.
 Reports persist incrementally to a new path; no rankings when trials fail or
 are incomplete. No parallel load measurement, memory claim or general product
 speed assertion.
+
+### Recovered counterbalanced 25-case results (standalone native)
+
+| Mode | First measured batch | Second measured batch | Total for 50 cases |
+|---|---:|---:|---:|
+| Fresh browser per case | 7.0506 s | 7.8928 s | 14.9434 s |
+| Reuse one browser per batch | 3.5883 s | 3.4586 s | 7.0469 s |
+
+Both modes passed **50/50 cases, 350/350 typed actions** with 50 disposed contexts
+and exactly 50 page requests. Fresh launched and closed 50 owned browser process
+groups; reuse launched and closed two (one per 25-case batch). All owned groups
+and debugging ports closed; 5-case preflight/postcheck runs also passed.
+Order reuse → fresh → fresh → reuse, no concurrent developer browser runs.
+The relative throughput was **2.12×** (52.8% less elapsed time) for this exact
+standalone fixture, not a production or actual-GhostRun-suite claim. Process-only
+wall totals (14.9164 s and 7.0452 s) were similar to verified-closure totals.
+Raw normalized trial summary: [REUSE-BENCHMARK-25.json](REUSE-BENCHMARK-25.json).
+
+The initial untimed preflight saw a transient live descendant in an owned
+browser group immediately after process exit. That trial was not measured.
+The verifier now polls bounded eventual closure (maximum five seconds), includes
+its actual closure verification time in wall clock, and refuses to report a
+passing trial if closure cannot be verified. During the four measured batches
+the closure verification overhead was about 0.8–14.6 ms per batch. No
+force-killing of unrelated processes occurred.
 
 ## Limitations
 
