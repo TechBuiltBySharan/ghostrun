@@ -69,6 +69,7 @@ plain_port="$(docker port "$plain_id" 3306/tcp | awk -F: '{print $NF}')"
 {
   echo "GHOSTRUN_MYSQL_TEST_URL=mysql://ghostrun_reader:fixture-reader-only@127.0.0.1:$plain_port/ghostrun_fixture"
   echo "GHOSTRUN_MYSQL_TEST_URL_SERVER_PUBLIC_KEY<<GHOSTRUN_FIXTURE_PUBLIC_KEY"
-  docker exec "$plain_id" cat /var/lib/mysql/public_key.pem
+  # MySQL may omit a final newline; the GitHub env delimiter must be on its own line.
+  printf '%s\n' "$(docker exec "$plain_id" cat /var/lib/mysql/public_key.pem)"
   echo GHOSTRUN_FIXTURE_PUBLIC_KEY
 } >> "$GITHUB_ENV"
