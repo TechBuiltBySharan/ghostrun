@@ -1,0 +1,2554 @@
+{
+  "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "machine": "x86_64",
+  "cpu_count": 9,
+  "chrome": "Google Chrome for Testing 159.0.8154.112",
+  "node": "v22.24.0",
+  "blood": "0.0.11",
+  "wisp": "0.0.4",
+  "fixture_sha256": "1e3ed2fe36eb9e66634b8a526525326316fbed93fb88cdff41b49a943c1b5e0d",
+  "summary": {
+    "TS + Playwright": {
+      "n": 4,
+      "median_ms": 5799.4,
+      "min_ms": 5044.5,
+      "max_ms": 6461.6,
+      "p95_nearest_rank_ms": 6461.6,
+      "negative_ms": 7380.569
+    },
+    "TS + Wisphelm": {
+      "n": 4,
+      "median_ms": 3997.8,
+      "min_ms": 3768.4,
+      "max_ms": 4521.0,
+      "p95_nearest_rank_ms": 4521.0,
+      "negative_ms": 6130.882
+    },
+    "Blood + Playwright": {
+      "n": 4,
+      "median_ms": 6452.7,
+      "min_ms": 5264.7,
+      "max_ms": 7376.3,
+      "p95_nearest_rank_ms": 7376.3,
+      "negative_ms": 7969.93
+    },
+    "Blood + Wisphelm": {
+      "n": 4,
+      "median_ms": 3211.8,
+      "min_ms": 3030.2,
+      "max_ms": 3704.5,
+      "p95_nearest_rank_ms": 3704.5,
+      "negative_ms": 5000.696
+    }
+  },
+  "method": "one unmeasured warmup for each combination; sequential order-rotating fully fresh CLI process, existing disposable project, actual browser launched and closed, API-browser-API and JSON/JUnit, process start-to-exit wall; no browser RSS claim; no generalized winner",
+  "all_verified": {
+    "samples": 24,
+    "passing_trials": 20,
+    "deliberate_failures": 4,
+    "all_case_and_step_statuses_match": true,
+    "failure_screenshots_verified": 4
+  },
+  "case_and_step_medians_ms": {
+    "TS + Playwright": {
+      "API first": 76.0,
+      "Browser good": 4027.0,
+      "browser:go": 94.5,
+      "browser:name": 164.0,
+      "browser:email-invalid": 88.0,
+      "browser:continue-invalid": 123.0,
+      "browser:validation": 27.5,
+      "browser:email": 30.0,
+      "browser:continue": 109.0,
+      "browser:tickets": 12.0,
+      "browser:access": 629.5,
+      "browser:plus1": 89.5,
+      "browser:plus2": 108.0,
+      "browser:count3": 17.5,
+      "browser:minus": 77.5,
+      "browser:count2": 20.0,
+      "browser:price": 14.5,
+      "browser:review": 78.5,
+      "browser:summary": 11.0,
+      "browser:confirm": 896.0,
+      "browser:confirmed": 702.5,
+      "browser:recipient": 16.0,
+      "browser:receipts": 13.5,
+      "browser:title": 7.5,
+      "browser:url": 0.0,
+      "browser:element": 17.5,
+      "API last": 17.5
+    },
+    "TS + Wisphelm": {
+      "API first": 48.5,
+      "Browser good": 2843.0,
+      "browser:go": 117.5,
+      "browser:name": 12.5,
+      "browser:email-invalid": 9.5,
+      "browser:continue-invalid": 64.0,
+      "browser:validation": 3.5,
+      "browser:email": 13.0,
+      "browser:continue": 66.5,
+      "browser:tickets": 3.5,
+      "browser:access": 657.0,
+      "browser:plus1": 63.5,
+      "browser:plus2": 60.5,
+      "browser:count3": 3.5,
+      "browser:minus": 68.0,
+      "browser:count2": 3.0,
+      "browser:price": 3.0,
+      "browser:review": 73.0,
+      "browser:summary": 3.5,
+      "browser:confirm": 752.5,
+      "browser:confirmed": 440.0,
+      "browser:recipient": 5.0,
+      "browser:receipts": 5.0,
+      "browser:title": 3.0,
+      "browser:url": 4.5,
+      "browser:element": 3.5,
+      "API last": 20.5
+    },
+    "Blood + Playwright": {
+      "API first": 2.0,
+      "Browser good": 4648.0,
+      "browser:go": 174.5,
+      "browser:name": 210.0,
+      "browser:email-invalid": 60.0,
+      "browser:continue-invalid": 156.0,
+      "browser:validation": 40.5,
+      "browser:email": 60.5,
+      "browser:continue": 174.5,
+      "browser:tickets": 29.5,
+      "browser:access": 621.0,
+      "browser:plus1": 105.5,
+      "browser:plus2": 82.0,
+      "browser:count3": 13.0,
+      "browser:minus": 73.5,
+      "browser:count2": 11.5,
+      "browser:price": 21.5,
+      "browser:review": 83.5,
+      "browser:summary": 19.5,
+      "browser:confirm": 1048.0,
+      "browser:confirmed": 867.0,
+      "browser:recipient": 11.0,
+      "browser:receipts": 14.5,
+      "browser:title": 5.5,
+      "browser:url": 0.0,
+      "browser:element": 15.0,
+      "API last": 3.5
+    },
+    "Blood + Wisphelm": {
+      "API first": 3.0,
+      "Browser good": 2881.5,
+      "browser:go": 168.0,
+      "browser:name": 39.5,
+      "browser:email-invalid": 12.5,
+      "browser:continue-invalid": 65.0,
+      "browser:validation": 3.0,
+      "browser:email": 6.5,
+      "browser:continue": 64.5,
+      "browser:tickets": 5.0,
+      "browser:access": 634.5,
+      "browser:plus1": 76.0,
+      "browser:plus2": 69.0,
+      "browser:count3": 4.5,
+      "browser:minus": 184.5,
+      "browser:count2": 9.0,
+      "browser:price": 2.5,
+      "browser:review": 96.5,
+      "browser:summary": 13.0,
+      "browser:confirm": 739.5,
+      "browser:confirmed": 436.5,
+      "browser:recipient": 12.5,
+      "browser:receipts": 9.0,
+      "browser:title": 5.0,
+      "browser:url": 3.5,
+      "browser:element": 3.0,
+      "API last": 8.0
+    }
+  },
+  "revisions": {
+    "regular_comparison": "1888ac28d87a58bd23466c8a0eeb46801a0146c5",
+    "blood": "4a272ac0f6198600ac483a87fa486c7caf8c9329",
+    "wisphelm": "1e2e88eb08fab282e7a67a47487fe7d18f6fdbc9",
+    "playwright": "1.61.1"
+  },
+  "samples": [
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "warmup",
+      "round": 0,
+      "wall_ms": 5814.262,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 330,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            117,
+            126,
+            15
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 4330,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            85,
+            172,
+            52,
+            105,
+            42,
+            27,
+            61,
+            11,
+            829,
+            250,
+            53,
+            7,
+            29,
+            10,
+            5,
+            33,
+            7,
+            882,
+            814,
+            8,
+            4,
+            3,
+            0,
+            7
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 35,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            28,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "warmup",
+      "round": 0,
+      "wall_ms": 5012.704,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 60,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            52,
+            1,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 3649,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            276,
+            26,
+            14,
+            66,
+            2,
+            5,
+            59,
+            2,
+            634,
+            60,
+            55,
+            1,
+            59,
+            2,
+            1,
+            62,
+            2,
+            736,
+            421,
+            17,
+            22,
+            13,
+            5,
+            2
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 19,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            16,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "warmup",
+      "round": 0,
+      "wall_ms": 6430.058,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 1,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 5102,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            110,
+            173,
+            45,
+            122,
+            19,
+            48,
+            83,
+            15,
+            695,
+            107,
+            311,
+            84,
+            107,
+            35,
+            15,
+            111,
+            25,
+            905,
+            1000,
+            27,
+            20,
+            12,
+            0,
+            17
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 2,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            2,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "warmup",
+      "round": 0,
+      "wall_ms": 3361.032,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 1,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 3028,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            198,
+            21,
+            6,
+            75,
+            6,
+            18,
+            65,
+            5,
+            676,
+            131,
+            394,
+            6,
+            68,
+            7,
+            6,
+            64,
+            3,
+            753,
+            427,
+            1,
+            4,
+            1,
+            0,
+            2
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 11,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            11,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 1,
+      "wall_ms": 5922.622,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 79,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            68,
+            0,
+            2
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 4103,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            160,
+            177,
+            90,
+            218,
+            32,
+            68,
+            482,
+            42,
+            306,
+            85,
+            149,
+            26,
+            112,
+            22,
+            12,
+            62,
+            14,
+            944,
+            510,
+            20,
+            13,
+            11,
+            0,
+            17
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 15,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            12,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 1,
+      "wall_ms": 3768.397,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 51,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            47,
+            1,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 2708,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            62,
+            30,
+            7,
+            63,
+            4,
+            16,
+            64,
+            3,
+            683,
+            65,
+            63,
+            5,
+            71,
+            3,
+            2,
+            60,
+            4,
+            756,
+            429,
+            2,
+            2,
+            4,
+            3,
+            4
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 24,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            16,
+            1,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 1,
+      "wall_ms": 7376.286,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 3,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 5456,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            239,
+            284,
+            85,
+            199,
+            33,
+            59,
+            202,
+            25,
+            646,
+            115,
+            77,
+            14,
+            95,
+            10,
+            20,
+            111,
+            59,
+            1059,
+            887,
+            8,
+            13,
+            3,
+            0,
+            11
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 3,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 1,
+      "wall_ms": 3153.883,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 4,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            4,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 2890,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            363,
+            133,
+            7,
+            61,
+            1,
+            6,
+            62,
+            3,
+            641,
+            60,
+            57,
+            1,
+            64,
+            2,
+            1,
+            58,
+            1,
+            753,
+            529,
+            17,
+            10,
+            2,
+            2,
+            1
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 8,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            8,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 2,
+      "wall_ms": 3807.146,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 48,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            43,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 2815,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            125,
+            9,
+            15,
+            65,
+            2,
+            12,
+            69,
+            4,
+            664,
+            62,
+            77,
+            9,
+            69,
+            3,
+            5,
+            86,
+            2,
+            726,
+            465,
+            8,
+            6,
+            3,
+            15,
+            3
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 17,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            15,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 2,
+      "wall_ms": 6361.081,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 1,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 4875,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            147,
+            185,
+            80,
+            218,
+            58,
+            62,
+            349,
+            29,
+            625,
+            96,
+            87,
+            10,
+            57,
+            13,
+            34,
+            130,
+            25,
+            1037,
+            904,
+            14,
+            16,
+            8,
+            0,
+            18
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 5,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            4,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 2,
+      "wall_ms": 3030.157,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 2,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            2,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 2675,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            138,
+            20,
+            18,
+            65,
+            3,
+            12,
+            65,
+            9,
+            610,
+            77,
+            67,
+            6,
+            58,
+            3,
+            1,
+            122,
+            48,
+            646,
+            436,
+            3,
+            2,
+            1,
+            2,
+            4
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 8,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            8,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 2,
+      "wall_ms": 5044.478,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 45,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            41,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 4161,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            82,
+            346,
+            86,
+            79,
+            18,
+            15,
+            62,
+            8,
+            656,
+            113,
+            149,
+            32,
+            120,
+            30,
+            47,
+            96,
+            10,
+            856,
+            895,
+            9,
+            9,
+            3,
+            0,
+            21
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 20,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            16,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 3,
+      "wall_ms": 5264.667,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 2,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            2,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 4123,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            87,
+            147,
+            40,
+            85,
+            15,
+            184,
+            147,
+            46,
+            617,
+            194,
+            94,
+            18,
+            56,
+            8,
+            23,
+            56,
+            6,
+            1083,
+            475,
+            29,
+            48,
+            10,
+            0,
+            24
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 4,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            4,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 3,
+      "wall_ms": 3704.46,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 5,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            5,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 3229,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            186,
+            51,
+            29,
+            71,
+            4,
+            5,
+            64,
+            7,
+            661,
+            79,
+            71,
+            7,
+            545,
+            48,
+            4,
+            119,
+            21,
+            733,
+            425,
+            20,
+            8,
+            8,
+            5,
+            10
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 7,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            7,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 3,
+      "wall_ms": 6461.646,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 92,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            85,
+            1,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 3951,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            107,
+            100,
+            63,
+            117,
+            33,
+            39,
+            102,
+            11,
+            840,
+            45,
+            62,
+            9,
+            43,
+            18,
+            17,
+            95,
+            9,
+            909,
+            392,
+            18,
+            21,
+            6,
+            0,
+            18
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 22,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            17,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 3,
+      "wall_ms": 4521.029,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 36,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            32,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 3357,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            110,
+            9,
+            9,
+            66,
+            3,
+            11,
+            61,
+            2,
+            650,
+            60,
+            57,
+            2,
+            57,
+            1,
+            1,
+            82,
+            13,
+            799,
+            409,
+            3,
+            4,
+            3,
+            3,
+            18
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 94,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            86,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 4,
+      "wall_ms": 3269.768,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 2,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            1,
+            0,
+            1
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 2873,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            150,
+            28,
+            7,
+            65,
+            3,
+            7,
+            66,
+            3,
+            628,
+            75,
+            80,
+            3,
+            305,
+            15,
+            9,
+            74,
+            5,
+            746,
+            437,
+            8,
+            11,
+            10,
+            5,
+            2
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 11,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            11,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 4,
+      "wall_ms": 5676.104,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 73,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            64,
+            1,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 3943,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            79,
+            151,
+            109,
+            129,
+            23,
+            21,
+            116,
+            13,
+            603,
+            94,
+            67,
+            9,
+            43,
+            6,
+            7,
+            29,
+            12,
+            883,
+            897,
+            14,
+            14,
+            9,
+            0,
+            14
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 15,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            12,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 4,
+      "wall_ms": 4188.462,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 49,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            43,
+            1,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 2871,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            145,
+            16,
+            10,
+            63,
+            5,
+            14,
+            77,
+            5,
+            642,
+            74,
+            58,
+            2,
+            67,
+            7,
+            4,
+            64,
+            3,
+            749,
+            451,
+            7,
+            7,
+            3,
+            6,
+            3
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 13,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            11,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "smoke",
+      "phase": "measure",
+      "round": 4,
+      "wall_ms": 6544.342,
+      "exit": 0,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 2,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            2,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser good",
+          "duration_ms": 4421,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            202,
+            235,
+            22,
+            113,
+            48,
+            41,
+            124,
+            30,
+            559,
+            66,
+            46,
+            12,
+            90,
+            40,
+            19,
+            52,
+            14,
+            932,
+            847,
+            8,
+            7,
+            3,
+            0,
+            12
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 1,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            1,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Playwright",
+      "suite": "wrong",
+      "phase": "negative",
+      "round": 0,
+      "wall_ms": 7380.569,
+      "exit": 1,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 93,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            86,
+            1,
+            0
+          ]
+        },
+        {
+          "name": "Browser wrong",
+          "duration_ms": 5674,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "failed",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped"
+          ],
+          "step_ms": [
+            160,
+            129,
+            93,
+            177,
+            14,
+            41,
+            107,
+            19,
+            763,
+            140,
+            81,
+            9,
+            117,
+            30,
+            3025,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 8,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            6,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "TS + Wisphelm",
+      "suite": "wrong",
+      "phase": "negative",
+      "round": 0,
+      "wall_ms": 6130.882,
+      "exit": 1,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 85,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            75,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser wrong",
+          "duration_ms": 4963,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "failed",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped"
+          ],
+          "step_ms": [
+            87,
+            11,
+            8,
+            72,
+            17,
+            129,
+            60,
+            2,
+            619,
+            68,
+            64,
+            1,
+            74,
+            2,
+            2981,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 27,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            22,
+            1,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Playwright",
+      "suite": "wrong",
+      "phase": "negative",
+      "round": 0,
+      "wall_ms": 7969.93,
+      "exit": 1,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 5,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            5,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser wrong",
+          "duration_ms": 5497,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "failed",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped"
+          ],
+          "step_ms": [
+            181,
+            247,
+            30,
+            90,
+            20,
+            44,
+            70,
+            16,
+            683,
+            122,
+            110,
+            7,
+            51,
+            8,
+            3004,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 3,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "combo": "Blood + Wisphelm",
+      "suite": "wrong",
+      "phase": "negative",
+      "round": 0,
+      "wall_ms": 5000.696,
+      "exit": 1,
+      "hits": [
+        "/api-first",
+        "/index",
+        "/api-last"
+      ],
+      "cases": [
+        {
+          "name": "API first",
+          "duration_ms": 5,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            5,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Browser wrong",
+          "duration_ms": 4581,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "passed",
+            "failed",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped"
+          ],
+          "step_ms": [
+            146,
+            16,
+            12,
+            78,
+            5,
+            27,
+            70,
+            2,
+            625,
+            66,
+            66,
+            2,
+            66,
+            2,
+            3031,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "API last",
+          "duration_ms": 9,
+          "step_statuses": [
+            "passed",
+            "passed",
+            "passed"
+          ],
+          "step_ms": [
+            9,
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ]
+}
