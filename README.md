@@ -44,7 +44,7 @@ Use staging or local trusted data only during the pilot. Alpha.19 includes the [
 
 ## Upgrading to alpha.20 and alpha.21
 
-Alpha.20 is published; alpha.21 adds explicit async synchronization and private assertion diagnostics.
+Alpha.22 is the next prerelease candidate. It fixes asynchronous downloads, strict-CSP waits, and screenshot privacy; the new installed-package gate must pass before publication.
 
 - Flow inputs resolve in priority order: explicit `--var KEY=value`, profile `variables`, the project's `.ghostrun.env`, then the process environment. An unresolved placeholder fails the flow (exit 1) instead of being passed through. Invalid configuration, unknown command/flag, explicit missing profile and unsupported Node (<22.14.0) exit 2; actual test failures exit 1.
 - Reimporting an existing flow updates it in place instead of silently creating a duplicate; existing identity and version are retained. Use `ghostrun flow:import file.flow.json --as-new` only for a deliberately distinct import with its own unique name. Duplicate names fail rather than guessing.
@@ -65,7 +65,18 @@ After (explicit project-level opt-in): merge the following setting into the trus
 { "policies": { "allowPageScripts": true } }
 ```
 
-For async page results, add a trusted `wait:condition` action before assertions or return a Promise from `eval`. Never depend on screenshot timing. See the [page script migration](REFERENCE.md#page-script-migration) for an example.
+For file exports, prefer built-in `capture:download` and `assert:csv`. They require no page-script opt-in and wait for the payload instead of relying on screenshots:
+
+```json
+[
+  { "id": "export", "type": "action", "action": "capture:download", "selector": "#export", "timeoutMs": 5000 },
+  { "id": "check", "type": "action", "action": "assert:csv", "headers": ["Name", "City"], "rows": [["Alex", "Mysuru"]] }
+]
+```
+
+For other asynchronous page results, use a trusted `wait:condition` action or return a Promise from `eval` (bounded by its step timeout). Both work with a strict CSP for supported expressions. Never depend on screenshot timing. See [page script migration](REFERENCE.md#page-script-migration) for details. Runs are deterministic by default; model analysis is explicit via `--ai`, and repair suggestions never mutate the stored flow during execution.
+
+Release candidates must pass `npm run qa:release` on Node 22.14 and 24, using local fixtures and the actual installed tarball. The gate checks both correct and deliberately incorrect outcomes, strict CSP, screenshot privacy, CLI and MCP contracts and verified read-only MySQL TLS. CI attaches the Markdown report and JUnit results.
 
 Review each page script and the browser target before enabling it; scripts execute in the page's context with the browser session's permissions. Prefer built-in actions for ordinary tests. This is not a sandbox for untrusted JavaScript.
 

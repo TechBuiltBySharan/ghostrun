@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -97,7 +97,7 @@ beforeAll(async () => {
 afterAll(async () => { if (server.listening) await new Promise<void>(r=>server.close(()=>r())); });
 
 describe('actual GhostRun variable policy', () => {
-  it('resolves process, dotenv, profile and CLI values in order, and never renders secret-bearing screenshots', async () => {
+  it('resolves process, dotenv, profile and CLI values in order, and masks secret-bearing screenshots', async () => {
     const processValue = 'process@example.test', fileValue = 'dotenv@example.test';
     const profileValue = 'profile@example.test', cliValue='cli@example.test';
     const scenario = async (expected: string, extra: string[]=[]) => {
@@ -106,7 +106,7 @@ describe('actual GhostRun variable policy', () => {
       expect(out.code,out.stdout+out.stderr).toBe(0);
       const report=result(out);
       expect(report.passed).toBe(true);
-      expect(report.steps.every((s:{screenshotPath?:string}) => !s.screenshotPath)).toBe(true);
+      expect(report.steps.every((s:{screenshotPath?:string}) => Boolean(s.screenshotPath) && existsSync(s.screenshotPath!))).toBe(true);
       expect(seen.slice(before)).toEqual([expected]);
       expect(out.stdout+out.stderr).not.toContain(expected);
     };

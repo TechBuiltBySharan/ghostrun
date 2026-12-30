@@ -103,6 +103,8 @@ export class VariableRedactor {
       this.rememberSensitiveFields(val);
     }
   }
+  // Memory-only values used by trusted screenshot redaction. Never log or persist.
+  screenshotSecrets(): string[] { return [...this.secrets]; }
   mask(value: string): string {
     const variants = new Set<string>();
     for (const secret of this.secrets) {

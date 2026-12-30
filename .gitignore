@@ -56,3 +56,6 @@ benchmarks/
 *.bench.*
 .tmp/*
 docs/INTERNAL.md
+
+# Disposable QA release evidence (CI artifacts only)
+qa-release-artifacts/

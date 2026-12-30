@@ -6,8 +6,13 @@ on:
       - 'v*'
 
 jobs:
+  qa-release:
+    uses: ./.github/workflows/qa-release.yml
+    permissions:
+      contents: read
   release:
     name: Release
+    needs: qa-release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -45,10 +50,26 @@ jobs:
             echo "tag=latest" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Download exact tested Node 24 package
+        uses: actions/download-artifact@v4
+        with:
+          name: qa-release-24.x
+          path: ${{ runner.temp }}/ghostrun-release-qa
+      - name: Locate verified tarball
+        id: qa_package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          mapfile -t files < <(find "$RUNNER_TEMP/ghostrun-release-qa" -type f -name "ghostrun-cli-$version.tgz")
+          if [ "${#files[@]}" -ne 1 ]; then echo 'Expected exactly one tested release tarball'; exit 1; fi
+          test -f "${files[0]}.sha256"
+          (cd "$(dirname "${files[0]}")" && sha256sum --check "$(basename "${files[0]}").sha256")
+          echo "path=${files[0]}" >> "$GITHUB_OUTPUT"
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public --tag ${{ steps.npm_tag.outputs.tag }}
+        run: npm publish "${{ steps.qa_package.outputs.path }}" --access public --tag ${{ steps.npm_tag.outputs.tag }}
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1

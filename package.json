@@ -1,6 +1,6 @@
 {
   "name": "ghostrun-cli",
-  "version": "2.0.0-alpha.21",
+  "version": "2.0.0-alpha.22",
   "description": "Local-first CLI for browser automation, API testing, and load testing",
   "repository": {
     "type": "git",
@@ -48,7 +48,8 @@
     "lint": "eslint . --ext .ts,.js,.mjs",
     "lint:fix": "eslint . --ext .ts,.js,.mjs --fix",
     "format": "prettier --write .",
-    "typecheck": "tsc --noEmit -p tsconfig.release.json"
+    "typecheck": "tsc --noEmit -p tsconfig.release.json",
+    "qa:release": "node scripts/qa-release.mjs"
   },
   "keywords": [
     "qa-agent",
@@ -83,7 +84,7 @@
     "node-cron": "^4.6.0",
     "ollama": "^0.6.3",
     "pixelmatch": "^7.2.0",
-    "playwright": "^1.61.1",
+    "playwright": "1.61.1",
     "pngjs": "^7.0.0"
   },
   "devDependencies": {
