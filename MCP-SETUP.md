@@ -12,8 +12,8 @@ The server reads from the same SQLite database and `.ghostrun/` directory as the
 
 ## Prerequisites
 
-- **Node.js 20 or later** — Vitest 4 and the dev toolchain require Node 20+. Check with `node --version`.
-- **ghostrun-cli installed** — either globally (`npm install -g ghostrun-cli`) or locally in a project. The MCP server delegates all flow execution to the `ghostrun.js` binary that ships alongside it.
+- **Node.js 22.14.0 or later with Node-API 10** for alpha.19. Use a current patched Node 22 or 24 LTS; check with `node --version`. See [native runtime requirements](docs/native-runtime.md).
+- **ghostrun-cli installed** — either globally (`npm install -g ghostrun-cli@2.0.0-alpha.19`) or locally in a project. The MCP server delegates all flow execution to the `ghostrun.js` binary that ships alongside it. This guide targets the alpha.19 prerelease, not the older stable npm `latest` tag.
 - **Playwright browsers** (for browser automation flows only) — run `npx playwright install chromium` once after install.
 
 ---
@@ -615,11 +615,11 @@ To point these tools at a specific project, set the working directory in your MC
 The MCP server resolves the CLI binary relative to its own location (`__dirname`). If `ghostrun.js` is missing from the same directory as `mcp-server.js`, re-install or rebuild:
 
 ```bash
-npm install -g ghostrun-cli   # global reinstall
+npm install -g ghostrun-cli@2.0.0-alpha.19   # reinstall the pinned prerelease
 # or, from the repo:
 npm run build
 ```
 
 ### Checking what tools are registered
 
-Ask Claude: "List all GhostRun MCP tools available." Claude will enumerate them from the server's `list_tools` response. If fewer than 16 tools appear, you may be running an older version of the package — upgrade with `npm install -g ghostrun-cli@latest` and restart your MCP client.
+Ask Claude: "List all GhostRun MCP tools available." Claude will enumerate them from the server's `list_tools` response. If fewer than 16 tools appear, you may be running an older version of the package — upgrade with `npm install -g ghostrun-cli@2.0.0-alpha.19` and restart your MCP client.

@@ -1,6 +1,6 @@
 {
   "name": "ghostrun-cli",
-  "version": "2.0.0-alpha.18",
+  "version": "2.0.0-alpha.19",
   "description": "Local-first CLI for browser automation, API testing, and load testing",
   "repository": {
     "type": "git",
@@ -20,6 +20,7 @@
     "REFERENCE.md",
     "CHANGELOG.md",
     "LICENSE",
+    "docs/native-runtime.md",
     "templates/"
   ],
   "bin": {
@@ -28,7 +29,7 @@
   },
   "scripts": {
     "build": "npm run typecheck && npm run build:bin",
-    "build:bin": "esbuild ghostrun.ts --bundle --platform=node --format=cjs --target=node18 --packages=external --outfile=ghostrun.js && esbuild mcp-server.ts --bundle --platform=node --format=cjs --target=node18 --packages=external --outfile=mcp-server.js && chmod +x ghostrun.js mcp-server.js",
+    "build:bin": "esbuild ghostrun.ts --bundle --platform=node --format=cjs --target=node22.14 --packages=external --outfile=ghostrun.js && esbuild mcp-server.ts --bundle --platform=node --format=cjs --target=node22.14 --packages=external --outfile=mcp-server.js && chmod +x ghostrun.js mcp-server.js",
     "dev": "npx tsx ghostrun.ts",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
@@ -68,15 +69,16 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.14.0"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.112.4",
     "@clack/prompts": "^1.7.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "better-sqlite3": "^9.6.0",
+    "better-sqlite3": "13.2.0",
     "chalk": "^4.1.2",
     "keytar": "^7.9.0",
+    "mysql2": "3.27.0",
     "node-cron": "^4.6.0",
     "ollama": "^0.6.3",
     "pixelmatch": "^7.2.0",
@@ -93,6 +95,7 @@
     "@vitest/coverage-v8": "^4.1.10",
     "esbuild": "^0.28.1",
     "eslint": "^9.18.0",
+    "pg": "8.23.1",
     "prettier": "^3.9.6",
     "tsx": "^4.23.1",
     "typescript": "^5.3.3",

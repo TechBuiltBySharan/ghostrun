@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as http from 'http';
 import * as crypto from 'crypto';
 import { getProjectPaths } from './project-scope';
+import { runMysqlReadOnlyQuery } from './mysql-readonly';
 
 export interface EmailServiceConfig {
   /** Omit or set `none` to skip Mailpit — use profile auth + secrets instead */
@@ -24,11 +25,24 @@ export interface WebhookServiceConfig {
 export interface ProfileServices {
   email?: EmailServiceConfig;
   webhook?: WebhookServiceConfig;
+  mysql?: { connectionSecret?: string };
   postgres?: {
     connectionSecret?: string;
     readOnly?: boolean;
     fixtures?: string[];
   };
+}
+
+export type DbEngine = 'postgres' | 'mysql';
+export function resolveDbService(services: ProfileServices | undefined, requested: unknown): { engine: DbEngine; connectionSecret: string } {
+  if (requested !== undefined && requested !== 'postgres' && requested !== 'mysql') throw new Error('Invalid databaseEngine');
+  if (requested === undefined && services?.postgres?.connectionSecret && services?.mysql?.connectionSecret) {
+    throw new Error('Choose databaseEngine when both MySQL and PostgreSQL are configured');
+  }
+  const engine = requested ?? (services?.mysql?.connectionSecret ? 'mysql' : 'postgres');
+  const connectionSecret = services?.[engine]?.connectionSecret;
+  if (!connectionSecret) throw new Error('Missing profile.services.' + engine + '.connectionSecret');
+  return { engine, connectionSecret };
 }
 
 export interface MailpitMessage {
@@ -246,7 +260,7 @@ export interface ServiceDoctorResult {
 
 export async function runServicesDoctor(services?: ProfileServices): Promise<ServiceDoctorResult[]> {
   const results: ServiceDoctorResult[] = [];
-  if (!services || (!isEmailBridgeEnabled(services) && !isWebhookBridgeEnabled(services) && !services.postgres?.connectionSecret)) {
+  if (!services || (!isEmailBridgeEnabled(services) && !isWebhookBridgeEnabled(services) && !services.postgres?.connectionSecret && !services.mysql?.connectionSecret)) {
     results.push({
       name: 'Service Bridge',
       ok: true,
@@ -287,6 +301,10 @@ export async function runServicesDoctor(services?: ProfileServices): Promise<Ser
       ok: !!url,
       detail: url ? 'Connection secret env var set' : `Missing env ${services.postgres.connectionSecret}`,
     });
+  }
+  if (services?.mysql?.connectionSecret) {
+    const present = !!process.env[services.mysql.connectionSecret];
+    results.push({ name: 'MySQL fixture', ok: present, detail: present ? 'Connection secret env var set' : 'Connection secret env var missing' });
   }
   return results;
 }
@@ -348,7 +366,10 @@ export async function runDbQuery(
   connectionSecret: string,
   sql: string,
   params: unknown[] = [],
+  engine: DbEngine = 'postgres',
 ): Promise<Record<string, unknown>[]> {
+  if (engine === 'mysql') return runMysqlReadOnlyQuery(connectionSecret, sql, params);
+  if (engine !== 'postgres') throw new Error('Invalid databaseEngine');
   return withPgClient(connectionSecret, async query => {
     const result = await query(sql, params);
     return result.rows || [];
@@ -361,10 +382,18 @@ export async function assertDbQuery(
   connectionSecret: string,
   sql: string,
   expected: string,
-  opts: { assertType?: DbAssertType; params?: unknown[] } = {},
+  opts: { assertType?: DbAssertType; params?: unknown[]; engine?: DbEngine } = {},
 ): Promise<void> {
   const assertType = opts.assertType || 'scalar';
-  const rows = await runDbQuery(connectionSecret, sql, opts.params || []);
+  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine);
+  if (opts.engine === 'mysql') {
+    const matches = assertType === 'empty' ? rows.length === 0 :
+      assertType === 'count' ? /^\d+$/.test(expected) && rows.length === Number(expected) :
+      assertType === 'contains' ? JSON.stringify(rows).includes(expected) :
+      assertType === 'scalar' ? rows.length > 0 && String(Object.values(rows[0])[0] ?? '') === expected : false;
+    if (!matches) throw new Error('MySQL fixture database assertion failed');
+    return;
+  }
 
   if (assertType === 'empty') {
     if (rows.length !== 0) {

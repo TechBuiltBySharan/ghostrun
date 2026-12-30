@@ -59,8 +59,18 @@ GhostRun works **without AI**. When AI is enabled:
 Disable AI in CI entirely:
 
 ```bash
-ghostrun run --ci --ai off
+ghostrun run <flow> --ci --no-ai
 ```
+
+---
+
+## Local dashboard and page-script boundary (hardened source)
+
+The hardened `ghostrun serve --ui` in this source binds only `127.0.0.1`. It rejects unexpected Host and cross-origin browser requests; mutation endpoints require the dashboard's random per-process request token in a header, not in a URL. Flow execution uses a POST stream with no automatic EventSource retry. The page uses a per-response script nonce, escaped dynamic rendering, no CORS wildcard, and no-store/frame protections.
+
+This is a local operator surface, **not user authentication** and not a sandbox against another local process. Never forward it to a public/LAN interface or expose it to other users. The older published alpha.18 dashboard does not yet include these protections.
+
+The `eval` browser action is disabled by default, including when a global configuration opts in. Only a trusted project's own `.ghostrun/config.json` can explicitly set `policies.allowPageScripts=true`; the audit warns when enabled. Review any such script and never run untrusted imported flows or use production credentials.
 
 ---
 
@@ -93,7 +103,7 @@ ghostrun doctor
 - [ ] App tokens in GitHub Secrets, referenced by profile name
 - [ ] `.ghostrun/profiles/` committed — variables only, no plaintext passwords
 - [ ] `.ghostrun/auth/` **not** committed (gitignored)
-- [ ] `ghostrun run --ci --ai off` for deterministic gates
+- [ ] `ghostrun run <flow> --ci --no-ai` for deterministic gates
 - [ ] Artifacts uploaded — not pasted into PR comments with secrets
 
 ---

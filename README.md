@@ -8,7 +8,7 @@ Record browser flows once, replay them in CI, monitor staging, and let AI assist
 [![GitHub release](https://img.shields.io/github/v/release/TechBuiltBySharan/ghostrun?include_prereleases&label=release)](https://github.com/TechBuiltBySharan/ghostrun/releases)
 [![CI](https://github.com/TechBuiltBySharan/ghostrun/actions/workflows/ci.yml/badge.svg)](https://github.com/TechBuiltBySharan/ghostrun/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org/)
+[![Node](https://img.shields.io/badge/node-%3E%3D22.14.0-brightgreen)](https://nodejs.org/)
 
 > **AI agents (Claude, Cursor, etc.):** start with [AGENTS.md](AGENTS.md) — capabilities, auth patterns, MCP workflows, and SaaS readiness.
 
@@ -29,12 +29,18 @@ Record browser flows once, replay them in CI, monitor staging, and let AI assist
 
 ## Install
 
+**For the 2.0 QA pilot, pin the published prerelease** (the stable npm `latest` tag is still 1.3.0). Alpha.19 requires Node.js 22.14.0+ and Node-API 10; use a current patched Node 22 or 24 LTS. See [native runtime requirements](docs/native-runtime.md).
+
 ```bash
-npm install -g ghostrun-cli
-cd your-saas-app-repo
-ghostrun          # interactive setup — .ghostrun/ + staging profile
-ghostrun audit      # scan for secret leaks before commit
+npm install --save-dev --save-exact ghostrun-cli@2.0.0-alpha.19
+npx --no-install ghostrun --version   # Must report 2.0.0-alpha.19
+npx --no-install ghostrun             # interactive .ghostrun/ setup
+npx --no-install ghostrun audit
 ```
+
+For a global CLI (used in the examples below), run `npm install -g ghostrun-cli@2.0.0-alpha.19`. For project-local installations, prefix the examples with `npx --no-install`. The moving prerelease tag is `npm install -g ghostrun-cli@next`; pin an exact version for CI or shared use. Plain `npm install -g ghostrun-cli` installs stable 1.3.0, which does not support the 2.0 suite commands in this README. This is an alpha pilot, not a promotion of the stable tag. Alpha.19 bundles native SQLite artifacts; installation still depends on platform compatibility and keytar requirements. For browser flows, install the browser matching the locked Playwright dependency.
+
+Use staging or local trusted data only during the pilot. Alpha.19 includes the [local dashboard hardening](docs/security.md). Keep it on loopback; do not expose it to other users or networks. The older alpha.18 dashboard lacks these protections. Experimental [MySQL checks](docs/mysql-fixture-experiment.md) are local synthetic fixtures only.
 
 ## Quick Start
 

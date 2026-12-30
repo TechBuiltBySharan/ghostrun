@@ -81,13 +81,13 @@ jobs:
         uses: actions/checkout@v4
 
       # ----------------------------------------------------------
-      # 2. Install Node.js 20 (LTS).
-      #    GhostRun requires Node >= 18; 20 is recommended.
+      # 2. Install a current patched Node.js 22 (LTS).
+      #    GhostRun alpha.19 requires Node >= 22.14.0 and Node-API 10.
       # ----------------------------------------------------------
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       # ----------------------------------------------------------
       # 3. Install the GhostRun CLI from npm.

@@ -1,0 +1,76 @@
+name: Local MySQL and PostgreSQL consumer integration
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22.x, 24.x]
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: fixture-root-only
+          MYSQL_DATABASE: ghostrun_fixture
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-root-only
+          POSTGRES_DB: ghostrun_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd="pg_isready -U postgres -d ghostrun_fixture"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - run: npm run build
+      - name: Seed disposable database services using synthetic fixtures only
+        run: |
+          docker exec -i "${{ job.services.mysql.id }}" mysql -uroot -pfixture-root-only ghostrun_fixture <<'SQL'
+          SELECT VERSION();
+          CREATE TABLE contacts (id VARCHAR(40) PRIMARY KEY, tenant_id VARCHAR(40) NOT NULL);
+          INSERT INTO contacts VALUES ('mine','alpha'),('other','beta');
+          CREATE USER 'ghostrun_reader'@'%' IDENTIFIED BY 'fixture-reader-only';
+          GRANT SELECT ON ghostrun_fixture.contacts TO 'ghostrun_reader'@'%';
+          SQL
+          docker exec -i "${{ job.services.postgres.id }}" psql -U postgres -d ghostrun_fixture -v ON_ERROR_STOP=1 <<'SQL'
+          SELECT VERSION();
+          CREATE TABLE contacts (id text primary key, tenant_id text not null);
+          INSERT INTO contacts VALUES ('mine','alpha'),('other','beta');
+          CREATE ROLE ghostrun_reader WITH LOGIN PASSWORD 'fixture-reader-only';
+          GRANT SELECT ON contacts TO ghostrun_reader;
+          SQL
+      - name: Run MySQL fixture CLI and Postgres parity
+        env:
+          GHOSTRUN_MYSQL_TEST_URL: mysql://ghostrun_reader:fixture-reader-only@127.0.0.1:${{ job.services.mysql.ports[3306] }}/ghostrun_fixture
+          GHOSTRUN_PG_TEST_URL: postgres://ghostrun_reader:fixture-reader-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/ghostrun_fixture
+        run: |
+          # Read the trusted public key directly from the disposable service.
+          # Never enable authentication key retrieval over the SQL connection.
+          export GHOSTRUN_MYSQL_TEST_URL_SERVER_PUBLIC_KEY="$(docker exec "${{ job.services.mysql.id }}" cat /var/lib/mysql/public_key.pem)"
+          npx vitest run tests/unit/mysql-readonly.test.ts tests/unit/service-bridge.test.ts tests/e2e/mysql-fixture.test.ts tests/e2e/postgres-fixture-compat.test.ts
+      - name: Unit regressions
+        run: npm run test:unit
+      - name: Audit production dependencies
+        run: npm audit --omit=dev

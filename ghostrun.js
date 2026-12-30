@@ -405,6 +405,47 @@ var path4 = __toESM(require("path"));
 var readline = __toESM(require("readline"));
 var import_crypto4 = require("crypto");
 
+// dashboard-security.ts
+var import_node_crypto = require("node:crypto");
+function evaluateDashboardRequest(input) {
+  const hosts = /* @__PURE__ */ new Set([`127.0.0.1:${input.port}`, `localhost:${input.port}`]);
+  const host = (input.host || "").toLowerCase();
+  if (!hosts.has(host)) return { ok: false, error: "Untrusted dashboard host" };
+  if (input.origin !== void 0 && input.origin !== `http://${host}`) {
+    return { ok: false, error: "Cross-origin dashboard request blocked" };
+  }
+  if (input.fetchSite === "cross-site" || input.fetchSite === "same-site") {
+    return { ok: false, error: "Cross-origin dashboard request blocked" };
+  }
+  if (input.stateChanging) {
+    const expected = Buffer.from(input.expectedToken);
+    const provided = Buffer.from(input.providedToken || "");
+    if (!expected.length || provided.length !== expected.length || !(0, import_node_crypto.timingSafeEqual)(provided, expected)) {
+      return { ok: false, error: "Missing dashboard request token" };
+    }
+  }
+  return { ok: true };
+}
+function dashboardSecurityHeaders(nonce) {
+  const scriptPolicy = nonce ? `'nonce-${nonce}'` : "'none'";
+  return {
+    "Content-Security-Policy": `default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src ${scriptPolicy}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cache-Control": "no-store"
+  };
+}
+
+// packages/security/src/page-script-policy.ts
+function assertPageScriptAllowed(enabled, script) {
+  if (!enabled) {
+    throw new Error("eval action is disabled. Set policies.allowPageScripts=true in .ghostrun/config.json only for trusted flows.");
+  }
+  if (typeof script !== "string" || !script.trim()) throw new Error("eval: value must be a JavaScript expression or body");
+}
+
 // packages/database/src/manager.ts
 var fs = __toESM(require("fs"));
 var path = __toESM(require("path"));
@@ -1758,6 +1799,150 @@ var fs3 = __toESM(require("fs"));
 var path3 = __toESM(require("path"));
 var http = __toESM(require("http"));
 var crypto2 = __toESM(require("crypto"));
+
+// mysql-readonly.ts
+var import_node_crypto2 = require("node:crypto");
+var ACCEPTED_PARENS = /* @__PURE__ */ new Set([
+  "SELECT",
+  "IN",
+  "NOT",
+  "EXISTS",
+  "AND",
+  "OR",
+  "WHERE",
+  "HAVING",
+  "ON",
+  "WHEN",
+  "THEN",
+  "ELSE",
+  "FROM",
+  "JOIN",
+  "AS",
+  "COUNT",
+  "SUM",
+  "MIN",
+  "MAX",
+  "AVG",
+  "COALESCE",
+  "NULLIF",
+  "CAST",
+  "ABS",
+  "ROUND",
+  "LOWER",
+  "UPPER",
+  "LENGTH",
+  "CHAR_LENGTH"
+]);
+function validateMysqlSelect(sql, params) {
+  if (typeof sql !== "string" || !sql.length || sql.length > 16384 || !/^\s*SELECT\b/i.test(sql) || /[^\x09\x0a\x0d\x20-\x7e]/.test(sql) || /[;@'"\\{}]|\/\*|\*\/|--|#|:=/.test(sql) || /\b(?:INTO|FOR|LOCK|CALL|PROCEDURE|OUTFILE|DUMPFILE|UNION)\b/i.test(sql)) {
+    throw new Error("MySQL fixture steps accept one read-only SELECT with bound parameters");
+  }
+  for (const match of sql.matchAll(/([\w.$`]+)\s*\(/g)) {
+    if (!ACCEPTED_PARENS.has(match[1].toUpperCase())) throw new Error("Unsupported MySQL fixture SELECT syntax");
+  }
+  if (!Array.isArray(params) || params.length > 100 || params.some((v) => v !== null && typeof v !== "boolean" && !(typeof v === "string" && v.length <= 16384) && !(typeof v === "number" && Number.isFinite(v)))) {
+    throw new Error("Invalid MySQL fixture parameters");
+  }
+}
+function parseMysqlFixtureUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "mysql:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || !url.username || !url.password || !/^\/[A-Za-z0-9_]+$/.test(url.pathname) || url.search || url.hash) throw new Error();
+    const port = Number(url.port || 3306);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
+    return {
+      host: url.hostname === "[::1]" ? "::1" : url.hostname,
+      port,
+      user: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+      database: url.pathname.slice(1)
+    };
+  } catch {
+    throw new Error("Expected an explicit loopback MySQL fixture connection URL");
+  }
+}
+function parseMysqlFixtureServerKey(value) {
+  try {
+    if (!value || value.length > 8192 || !value.trim().startsWith("-----BEGIN PUBLIC KEY-----")) throw new Error();
+    const key = (0, import_node_crypto2.createPublicKey)(value);
+    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) throw new Error();
+    return key;
+  } catch {
+    throw new Error("A trusted MySQL fixture RSA public key is required");
+  }
+}
+async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
+  validateMysqlSelect(sql, params);
+  if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(connectionSecret)) throw new Error("Invalid MySQL fixture secret reference");
+  const value = process.env[connectionSecret];
+  if (!value) throw new Error("MySQL fixture connection secret is not set");
+  const config = parseMysqlFixtureUrl(value);
+  const serverPublicKey = parseMysqlFixtureServerKey(process.env[connectionSecret + "_SERVER_PUBLIC_KEY"]);
+  let phase = "driver";
+  try {
+    const { createConnection } = await import("mysql2/promise");
+    phase = "connect";
+    const connection = await createConnection({
+      ...config,
+      connectTimeout: 5e3,
+      multipleStatements: false,
+      supportBigNumbers: true,
+      bigNumberStrings: true,
+      serverPublicKey,
+      allowPublicKeyRetrieval: false
+    });
+    const deadline = setTimeout(() => connection.destroy(), 5e3);
+    try {
+      phase = "configure";
+      await connection.query("SET SESSION sql_select_limit = 1000");
+      phase = "transaction";
+      await connection.query("START TRANSACTION READ ONLY");
+      phase = "execute";
+      const [rows] = await connection.execute(sql, params);
+      phase = "result";
+      if (!Array.isArray(rows) || rows.length > 1e3 || rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))) throw new Error();
+      if (Buffer.byteLength(JSON.stringify(rows), "utf8") > 262144) throw new Error();
+      return rows;
+    } finally {
+      clearTimeout(deadline);
+      connection.destroy();
+    }
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : void 0;
+    const known = /* @__PURE__ */ new Set([
+      "ER_ACCESS_DENIED_ERROR",
+      "ER_DBACCESS_DENIED_ERROR",
+      "ER_NOT_SUPPORTED_AUTH_MODE",
+      "ER_UNKNOWN_SYSTEM_VARIABLE",
+      "ER_PARSE_ERROR",
+      "ER_TABLEACCESS_DENIED_ERROR",
+      "ER_SPECIFIC_ACCESS_DENIED_ERROR",
+      "ER_WRONG_ARGUMENTS",
+      "ER_NOT_SUPPORTED_YET",
+      "ER_BAD_DB_ERROR",
+      "ECONNREFUSED",
+      "ETIMEDOUT",
+      "PROTOCOL_CONNECTION_LOST",
+      "ER_NO_SUCH_TABLE",
+      "ER_BAD_FIELD_ERROR",
+      "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED"
+    ]);
+    const suffix = typeof code === "string" && known.has(code) ? ": " + code : "";
+    throw new Error("MySQL fixture read-only query failed (" + phase + suffix + ")");
+  }
+}
+
+// service-bridge.ts
+function resolveDbService(services, requested) {
+  if (requested !== void 0 && requested !== "postgres" && requested !== "mysql") throw new Error("Invalid databaseEngine");
+  if (requested === void 0 && services?.postgres?.connectionSecret && services?.mysql?.connectionSecret) {
+    throw new Error("Choose databaseEngine when both MySQL and PostgreSQL are configured");
+  }
+  const engine = requested ?? (services?.mysql?.connectionSecret ? "mysql" : "postgres");
+  const connectionSecret = services?.[engine]?.connectionSecret;
+  if (!connectionSecret) throw new Error("Missing profile.services." + engine + ".connectionSecret");
+  return { engine, connectionSecret };
+}
 var hookServer = null;
 function isEmailBridgeEnabled(services) {
   const provider = services?.email?.provider;
@@ -1911,7 +2096,7 @@ function startHookCatcher(port = 8787) {
 }
 async function runServicesDoctor(services) {
   const results = [];
-  if (!services || !isEmailBridgeEnabled(services) && !isWebhookBridgeEnabled(services) && !services.postgres?.connectionSecret) {
+  if (!services || !isEmailBridgeEnabled(services) && !isWebhookBridgeEnabled(services) && !services.postgres?.connectionSecret && !services.mysql?.connectionSecret) {
     results.push({
       name: "Service Bridge",
       ok: true,
@@ -1953,6 +2138,10 @@ async function runServicesDoctor(services) {
       detail: url ? "Connection secret env var set" : `Missing env ${services.postgres.connectionSecret}`
     });
   }
+  if (services?.mysql?.connectionSecret) {
+    const present = !!process.env[services.mysql.connectionSecret];
+    results.push({ name: "MySQL fixture", ok: present, detail: present ? "Connection secret env var set" : "Connection secret env var missing" });
+  }
   return results;
 }
 async function runSqlFixtures(fixtures, connectionSecret) {
@@ -1993,7 +2182,9 @@ async function withPgClient(connectionSecret, fn) {
     await client.end();
   }
 }
-async function runDbQuery(connectionSecret, sql, params = []) {
+async function runDbQuery(connectionSecret, sql, params = [], engine = "postgres") {
+  if (engine === "mysql") return runMysqlReadOnlyQuery(connectionSecret, sql, params);
+  if (engine !== "postgres") throw new Error("Invalid databaseEngine");
   return withPgClient(connectionSecret, async (query) => {
     const result = await query(sql, params);
     return result.rows || [];
@@ -2001,7 +2192,12 @@ async function runDbQuery(connectionSecret, sql, params = []) {
 }
 async function assertDbQuery(connectionSecret, sql, expected, opts = {}) {
   const assertType = opts.assertType || "scalar";
-  const rows = await runDbQuery(connectionSecret, sql, opts.params || []);
+  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine);
+  if (opts.engine === "mysql") {
+    const matches = assertType === "empty" ? rows.length === 0 : assertType === "count" ? /^\d+$/.test(expected) && rows.length === Number(expected) : assertType === "contains" ? JSON.stringify(rows).includes(expected) : assertType === "scalar" ? rows.length > 0 && String(Object.values(rows[0])[0] ?? "") === expected : false;
+    if (!matches) throw new Error("MySQL fixture database assertion failed");
+    return;
+  }
   if (assertType === "empty") {
     if (rows.length !== 0) {
       throw new Error(`db:assert expected 0 rows, got ${rows.length}: ${JSON.stringify(rows).slice(0, 200)}`);
@@ -2179,6 +2375,7 @@ function defaultConfig() {
     },
     policies: {
       allowAutoRepairApply: false,
+      allowPageScripts: false,
       allowAiInCi: "summary-only",
       requireApprovalForFlowMutation: true,
       requireApprovalForSecretUse: true,
@@ -4610,7 +4807,7 @@ async function executeFlow(flowId, vars, opts) {
           }
         }
       }
-      if (page) {
+      if (page && action !== "eval") {
         const extraProposal = await createFailureRepairProposal({
           action,
           errorMessage,
@@ -4943,7 +5140,7 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
     }
     case "eval": {
       const script = node.value;
-      if (!script) throw new Error("eval: value must be a JavaScript expression");
+      assertPageScriptAllowed(readSingleConfig(PROJECT_CONFIG_PATH).policies?.allowPageScripts === true, script);
       await p.evaluate(new Function(script));
       break;
     }
@@ -5216,13 +5413,12 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
     }
     case "db:query": {
       if (!ctx) throw new Error("db:query requires execution context");
-      const pg = ctx.profileServices?.postgres;
-      if (!pg?.connectionSecret) throw new Error("db:query requires profile.services.postgres.connectionSecret");
-      const sql = resolveVarsDeep(node.value || node.sql || "", ctx);
-      if (!sql) throw new Error("db:query requires value or sql field");
+      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const sql = engine === "mysql" ? typeof node.sql === "string" ? node.sql : "" : resolveVarsDeep(node.value || node.sql || "", ctx);
+      if (!sql) throw new Error(engine === "mysql" ? "MySQL fixture db:query requires raw sql and bound params" : "db:query requires value or sql field");
       const paramsRaw = node.params || [];
       const params = paramsRaw.map((p2) => resolveVarsDeep(p2, ctx));
-      const rows = await runDbQuery(pg.connectionSecret, sql, params);
+      const rows = await runDbQuery(connectionSecret, sql, params, engine);
       const varName = node.variable || "queryResult";
       ctx.variables[varName] = JSON.stringify(rows);
       ctx.variables[`${varName}Count`] = String(rows.length);
@@ -5230,20 +5426,20 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
         const firstVal = Object.values(rows[0])[0];
         ctx.variables[`${varName}Scalar`] = firstVal === null || firstVal === void 0 ? "" : String(firstVal);
       }
-      node.__extracted = { variable: varName, value: JSON.stringify(rows).slice(0, 200) };
+      if (engine === "postgres") node.__extracted = { variable: varName, value: JSON.stringify(rows).slice(0, 200) };
+      else if (rows.length === 0) ctx.variables[`${varName}Scalar`] = "";
       break;
     }
     case "db:assert": {
       if (!ctx) throw new Error("db:assert requires execution context");
-      const pg = ctx.profileServices?.postgres;
-      if (!pg?.connectionSecret) throw new Error("db:assert requires profile.services.postgres.connectionSecret");
-      const sql = resolveVarsDeep(node.value || node.sql || "", ctx);
-      if (!sql) throw new Error("db:assert requires value or sql field");
+      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const sql = engine === "mysql" ? typeof node.sql === "string" ? node.sql : "" : resolveVarsDeep(node.value || node.sql || "", ctx);
+      if (!sql) throw new Error(engine === "mysql" ? "MySQL fixture db:assert requires raw sql and bound params" : "db:assert requires value or sql field");
       const expected = resolveVarsDeep(node.expected || "", ctx);
       const assertType = node.assertType || node.assert || "scalar";
       const paramsRaw = node.params || [];
       const params = paramsRaw.map((p2) => resolveVarsDeep(p2, ctx));
-      await assertDbQuery(pg.connectionSecret, sql, expected, { assertType, params });
+      await assertDbQuery(connectionSecret, sql, expected, { assertType, params, engine });
       break;
     }
     case "services:seed": {
@@ -6875,6 +7071,8 @@ async function runServeDashboard(port) {
   const { spawn } = await import("child_process");
   const logBus = new EventEmitter();
   logBus.setMaxListeners(100);
+  const dashboardToken = (0, import_crypto4.randomBytes)(32).toString("hex");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid dashboard port");
   const sseClients = /* @__PURE__ */ new Set();
   const commandHistory = [];
   const allowedDashboardCommands = /* @__PURE__ */ new Set([
@@ -7293,7 +7491,7 @@ data: ${JSON.stringify(data)}
         <div class="log-header">
           <div class="log-dot" id="log-dot"></div>
           <span class="log-title" id="log-status">Idle</span>
-          <span class="log-clear" onclick="clearLog()">clear</span>
+          <span class="log-clear" id="log-clear">clear</span>
         </div>
         <div class="log-body" id="log-body"><div class="log-line" style="color:var(--dim)">\u2014 waiting for a run \u2014</div></div>
       </div>
@@ -7321,7 +7519,7 @@ data: ${JSON.stringify(data)}
       <div style="display:flex;gap:10px;padding:14px;align-items:center;flex-wrap:wrap;">
         <select id="command-select" class="chat-input" style="max-width:220px;"></select>
         <input id="command-args" class="chat-input" placeholder="optional args, e.g. flow-id --output json" />
-        <button id="command-run" class="chat-send" onclick="runCommand()">Run</button>
+        <button id="command-run" class="chat-send">Run</button>
       </div>
       <pre id="command-output" class="log-body" style="height:180px;white-space:pre-wrap;">Select a command and run it.</pre>
     </div>
@@ -7344,13 +7542,18 @@ data: ${JSON.stringify(data)}
       </div>
       <div class="chat-input-row">
         <input class="chat-input" id="chat-input" placeholder="Ask anything about your flows..." />
-        <button class="chat-send" id="chat-send" onclick="sendChat()">Send</button>
+        <button class="chat-send" id="chat-send">Send</button>
       </div>
     </div>
   </div>
 </div>
 
-<script>
+<script nonce="__GHOSTRUN_DASHBOARD_NONCE__">
+const DASHBOARD_TOKEN = '${dashboardToken}';
+function html(value) {
+  const chars = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(value ?? '').replace(/[&<>"']/g, character => chars[character]);
+}
 // \u2500\u2500\u2500 Tab switching \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
 document.querySelectorAll('.tab').forEach(t => {
   t.addEventListener('click', () => {
@@ -7379,10 +7582,10 @@ async function loadFlows() {
 function renderStats(stats) {
   const el = document.getElementById('stats-row');
   el.innerHTML = \`
-    <div class="stat-card"><div class="stat-label">Total Flows</div><div class="stat-value cyan">\${stats.flows}</div></div>
-    <div class="stat-card"><div class="stat-label">Total Runs</div><div class="stat-value">\${stats.runs}</div></div>
-    <div class="stat-card"><div class="stat-label">Passed</div><div class="stat-value green">\${stats.passed}</div></div>
-    <div class="stat-card"><div class="stat-label">Failed</div><div class="stat-value red">\${stats.failed}</div></div>
+    <div class="stat-card"><div class="stat-label">Total Flows</div><div class="stat-value cyan">\${Number(stats.flows) || 0}</div></div>
+    <div class="stat-card"><div class="stat-label">Total Runs</div><div class="stat-value">\${Number(stats.runs) || 0}</div></div>
+    <div class="stat-card"><div class="stat-label">Passed</div><div class="stat-value green">\${Number(stats.passed) || 0}</div></div>
+    <div class="stat-card"><div class="stat-label">Failed</div><div class="stat-value red">\${Number(stats.failed) || 0}</div></div>
   \`;
 }
 
@@ -7395,18 +7598,26 @@ function renderFlows(flows) {
   }
   tbody.innerHTML = flows.map(f => \`
     <tr>
-      <td><span class="flow-name">\${f.name}</span></td>
-      <td><span class="flow-steps">\${f.steps} steps</span></td>
-      <td><span style="color:var(--dim);font-size:12px">\${f.lastRun ? timeAgo(f.lastRun) : '\u2014'}</span></td>
-      <td id="status-\${f.id}">\${f.lastStatus ? badgeHtml(f.lastStatus) : '<span style="color:var(--dim)">\u2014</span>'}</td>
+      <td><span class="flow-name">\${html(f.name)}</span></td>
+      <td><span class="flow-steps">\${Number(f.steps) || 0} steps</span></td>
+      <td><span style="color:var(--dim);font-size:12px">\${f.lastRun ? html(timeAgo(f.lastRun)) : '\u2014'}</span></td>
+      <td id="status-\${html(f.id)}">\${f.lastStatus ? badgeHtml(f.lastStatus) : '<span style="color:var(--dim)">\u2014</span>'}</td>
       <td>
         <div class="flow-actions">
-          <button class="btn btn-run" id="run-btn-\${f.id}" onclick="runFlow('\${f.id}','\${f.name}')">\u25B6 Run</button>
-          <button class="btn btn-delete" onclick="deleteFlow('\${f.id}','\${f.name}')">\u2715</button>
+          <button class="btn btn-run" id="run-btn-\${html(f.id)}" data-run-flow="\${html(f.id)}">\u25B6 Run</button>
+          <button class="btn btn-delete" data-delete-flow="\${html(f.id)}">\u2715</button>
         </div>
       </td>
     </tr>
   \`).join('');
+  tbody.querySelectorAll('[data-run-flow]').forEach(button => button.addEventListener('click', () => {
+    const flow = flows.find(item => item.id === button.dataset.runFlow);
+    if (flow) runFlow(flow.id, flow.name);
+  }));
+  tbody.querySelectorAll('[data-delete-flow]').forEach(button => button.addEventListener('click', () => {
+    const flow = flows.find(item => item.id === button.dataset.deleteFlow);
+    if (flow) deleteFlow(flow.id, flow.name);
+  }));
 }
 
 // \u2500\u2500\u2500 Commands tab \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
@@ -7414,7 +7625,7 @@ async function loadCommands() {
   const r = await fetch('/api/commands');
   const data = await r.json();
   const select = document.getElementById('command-select');
-  select.innerHTML = data.allowed.map(cmd => '<option value="' + cmd + '">' + cmd + '</option>').join('');
+  select.innerHTML = data.allowed.map(cmd => '<option value="' + html(cmd) + '">' + html(cmd) + '</option>').join('');
   renderCommandHistory(data.history);
 }
 
@@ -7427,13 +7638,14 @@ function renderCommandHistory(history) {
   }
   tbody.innerHTML = history.map(item => \`
     <tr>
-      <td>\${item.command} \${(item.args || []).join(' ')}</td>
+      <td>\${html(item.command)} \${html((item.args || []).join(' '))}</td>
       <td>\${badgeHtml(item.status)}</td>
-      <td>\${item.duration ? item.duration + 'ms' : '\u2014'}</td>
-      <td>\${item.startedAt ? timeAgo(item.startedAt) : '\u2014'}</td>
-      <td><button class="btn btn-run" onclick="showCommandOutput('\${item.id}')">Output</button></td>
+      <td>\${item.duration ? Number(item.duration) + 'ms' : '\u2014'}</td>
+      <td>\${item.startedAt ? html(timeAgo(item.startedAt)) : '\u2014'}</td>
+      <td><button class="btn btn-run" data-command-output="\${html(item.id)}">Output</button></td>
     </tr>
   \`).join('');
+  tbody.querySelectorAll('[data-command-output]').forEach(button => button.addEventListener('click', () => showCommandOutput(button.dataset.commandOutput)));
 }
 
 async function runCommand() {
@@ -7445,7 +7657,7 @@ async function runCommand() {
   try {
     const r = await fetch('/api/commands/run', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-ghostrun-dashboard': DASHBOARD_TOKEN },
       body: JSON.stringify({ command, args: argsText ? argsText.split(/\\s+/) : [] })
     });
     const data = await r.json();
@@ -7466,7 +7678,7 @@ function badgeHtml(status) {
   if (status === 'passed') return '<span class="badge badge-pass">\u2713 passed</span>';
   if (status === 'failed') return '<span class="badge badge-fail">\u2717 failed</span>';
   if (status === 'running') return '<span class="badge badge-running">\u27F3 running</span>';
-  return \`<span style="color:var(--dim)">\${status}</span>\`;
+  return \`<span style="color:var(--dim)">\${html(status)}</span>\`;
 }
 
 function timeAgo(iso) {
@@ -7480,8 +7692,10 @@ function timeAgo(iso) {
 }
 
 // \u2500\u2500\u2500 Run a flow \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-let activeRun = null;
+let activeRun = false;
 async function runFlow(id, name) {
+  if (activeRun) return;
+  activeRun = true;
   const btn = document.getElementById('run-btn-' + id);
   const statusEl = document.getElementById('status-' + id);
   if (btn) btn.disabled = true;
@@ -7490,39 +7704,61 @@ async function runFlow(id, name) {
   appendLog('info', '\u25B6 Starting: ' + name);
   document.getElementById('log-dot').classList.add('active');
   document.getElementById('log-status').textContent = 'Running: ' + name;
-
-  const es = new EventSource('/api/run?id=' + id);
-  activeRun = es;
-  es.addEventListener('log', e => {
-    const d = JSON.parse(e.data);
-    appendLog(d.type || 'step', d.message);
-  });
-  es.addEventListener('done', e => {
-    const d = JSON.parse(e.data);
-    appendLog(d.passed ? 'pass' : 'fail',
-      d.passed ? '\u2713 Flow passed (' + d.duration + 'ms)' : '\u2717 Flow failed: ' + (d.error || 'unknown'));
-    if (statusEl) statusEl.innerHTML = badgeHtml(d.passed ? 'passed' : 'failed');
-    if (btn) btn.disabled = false;
-    document.getElementById('log-dot').classList.remove('active');
-    document.getElementById('log-status').textContent = d.passed ? '\u2713 Passed' : '\u2717 Failed';
-    es.close();
-    activeRun = null;
+  let doneEvent;
+  try {
+    const response = await fetch('/api/run?id=' + encodeURIComponent(id), {
+      method: 'POST',
+      headers: { 'x-ghostrun-dashboard': DASHBOARD_TOKEN },
+    });
+    if (!response.ok || !response.body) throw new Error('Run request refused');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        buffer += decoder.decode(chunk.value || new Uint8Array(), { stream: !chunk.done });
+        let boundary;
+        while ((boundary = buffer.indexOf('\\n\\n')) !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const fields = frame.split('\\n');
+          const event = fields.find(line => line.startsWith('event: '))?.slice(7);
+          const data = fields.find(line => line.startsWith('data: '))?.slice(6);
+          if (!data) continue;
+          const parsed = JSON.parse(data);
+          if (event === 'log') appendLog(parsed.type || 'step', parsed.message);
+          else if (event === 'done') doneEvent = parsed;
+        }
+        if (chunk.done) break;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    if (!doneEvent) throw new Error('Run stream ended before completion');
+    appendLog(doneEvent.passed ? 'pass' : 'fail',
+      doneEvent.passed ? '\u2713 Flow passed (' + doneEvent.duration + 'ms)' : '\u2717 Flow failed: ' + (doneEvent.error || 'unknown'));
+    if (statusEl) statusEl.innerHTML = badgeHtml(doneEvent.passed ? 'passed' : 'failed');
+    document.getElementById('log-status').textContent = doneEvent.passed ? '\u2713 Passed' : '\u2717 Failed';
     loadFlows();
-  });
-  es.addEventListener('error', () => {
-    appendLog('fail', '\u2717 Connection lost');
+  } catch (err) {
+    appendLog('fail', '\u2717 ' + err.message);
+    if (statusEl) statusEl.innerHTML = badgeHtml('failed');
+    document.getElementById('log-status').textContent = 'Error';
+  } finally {
     if (btn) btn.disabled = false;
     document.getElementById('log-dot').classList.remove('active');
-    document.getElementById('log-status').textContent = 'Error';
-    es.close();
-    activeRun = null;
-  });
+    activeRun = false;
+  }
 }
 
 // \u2500\u2500\u2500 Delete flow \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
 async function deleteFlow(id, name) {
   if (!confirm('Delete flow "' + name + '"?')) return;
-  await fetch('/api/flows/' + id, { method: 'DELETE' });
+  await fetch('/api/flows/' + encodeURIComponent(id), {
+    method: 'DELETE',
+    headers: { 'x-ghostrun-dashboard': DASHBOARD_TOKEN },
+  });
   loadFlows();
 }
 
@@ -7537,11 +7773,11 @@ async function loadRuns() {
   }
   tbody.innerHTML = runs.map(r => \`
     <tr>
-      <td>\${r.flowName || r.flowId}</td>
+      <td>\${html(r.flowName || r.flowId)}</td>
       <td>\${badgeHtml(r.status)}</td>
-      <td>\${r.duration ? r.duration + 'ms' : '\u2014'}</td>
-      <td>\${r.stepsTotal || '\u2014'}</td>
-      <td>\${r.createdAt ? timeAgo(r.createdAt) : '\u2014'}</td>
+      <td>\${r.duration ? Number(r.duration) + 'ms' : '\u2014'}</td>
+      <td>\${Number(r.stepsTotal) || '\u2014'}</td>
+      <td>\${r.createdAt ? html(timeAgo(r.createdAt)) : '\u2014'}</td>
     </tr>
   \`).join('');
 }
@@ -7580,7 +7816,7 @@ async function sendChat() {
   try {
     const r = await fetch('/api/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-ghostrun-dashboard': DASHBOARD_TOKEN },
       body: JSON.stringify({ message: text })
     });
     const data = await r.json();
@@ -7611,30 +7847,29 @@ function addChatMsg(role, text) {
 }
 
 // \u2500\u2500\u2500 Init \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+document.getElementById('log-clear').addEventListener('click', clearLog);
+document.getElementById('command-run').addEventListener('click', runCommand);
+document.getElementById('chat-send').addEventListener('click', sendChat);
 loadFlows();
 setInterval(loadFlows, 10000); // refresh every 10s
 </script>
 </body>
 </html>`;
-  function parseJsonBody(req) {
-    return new Promise((resolve3, reject) => {
-      let body = "";
-      req.on("data", (chunk) => {
-        body += chunk.toString();
-        if (body.length > 64e3) {
-          reject(new Error("Request body too large"));
-          req.destroy();
-        }
-      });
-      req.on("end", () => {
-        try {
-          resolve3(body ? JSON.parse(body) : {});
-        } catch (err) {
-          reject(err);
-        }
-      });
-      req.on("error", reject);
-    });
+  async function parseJsonBody(req) {
+    if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      throw new Error("Expected application/json");
+    }
+    const chunks = [];
+    let length = 0;
+    for await (const chunk of req) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      length += bytes.length;
+      if (length <= 64e3) chunks.push(bytes);
+    }
+    if (length > 64e3) throw new Error("Request body too large");
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected JSON object");
+    return value;
   }
   function normalizeDashboardCommand(command, args2) {
     let normalizedCommand = command.trim();
@@ -7657,6 +7892,8 @@ setInterval(loadFlows, 10000); // refresh every 10s
     if (normalizedCommand === "store" && normalizedArgs[0] !== "list") {
       throw new Error("Only `store list` is allowed from the dashboard.");
     }
+    if (normalizedCommand === "report" && normalizedArgs.join(" ") !== "list") throw new Error("Only report list is allowed from the dashboard.");
+    if (normalizedCommand === "monitor" && normalizedArgs.join(" ") !== "schedule list") throw new Error("Only monitor schedule list is allowed from the dashboard.");
     if (normalizedCommand === "run" && normalizedArgs.length === 0) {
       throw new Error("Run requires a flow ID or name.");
     }
@@ -7718,12 +7955,43 @@ setInterval(loadFlows, 10000); // refresh every 10s
     });
   }
   const server = http2.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://localhost:${port}`);
+    const nonce = (0, import_crypto4.randomBytes)(24).toString("base64");
+    for (const [name, value] of Object.entries(dashboardSecurityHeaders(nonce))) res.setHeader(name, value);
+    const securityNames = ["host", "origin", "x-ghostrun-dashboard", "sec-fetch-site"];
+    const headerNames = req.rawHeaders.filter((_, index) => index % 2 === 0).map((name) => name.toLowerCase());
+    if (!req.url?.startsWith("/") || req.url.startsWith("//") || req.url.includes(String.fromCharCode(92)) || securityNames.some((name) => headerNames.filter((value) => value === name).length > 1)) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Invalid dashboard request" }));
+      return;
+    }
+    const url = new URL(req.url, `http://127.0.0.1:${port}`);
     const path5 = url.pathname;
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    const stateChanging = !["GET", "HEAD", "OPTIONS"].includes(req.method || "");
+    const token = req.headers["x-ghostrun-dashboard"];
+    const fetchSite = req.headers["sec-fetch-site"];
+    const requestOrigin = req.headers.origin;
+    const policy = evaluateDashboardRequest({
+      host: req.headers.host,
+      origin: typeof requestOrigin === "string" ? requestOrigin : requestOrigin === void 0 ? void 0 : "",
+      fetchSite: typeof fetchSite === "string" ? fetchSite : void 0,
+      port,
+      stateChanging,
+      expectedToken: dashboardToken,
+      providedToken: typeof token === "string" ? token : void 0
+    });
+    if (!policy.ok) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: policy.error }));
+      return;
+    }
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, { "Allow": "GET, POST, DELETE, OPTIONS" });
+      res.end();
+      return;
+    }
     if (req.method === "GET" && path5 === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(DASHBOARD_HTML);
+      res.end(DASHBOARD_HTML.replace("__GHOSTRUN_DASHBOARD_NONCE__", nonce));
       return;
     }
     if (req.method === "GET" && path5 === "/api/flows") {
@@ -7756,7 +8024,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
       res.end(JSON.stringify({
         flows: flowData,
         stats: { flows: flows.length, runs: runs.length, passed, failed },
-        version: "1.0.0"
+        version: getGhostrunPkgVersion()
       }));
       return;
     }
@@ -7807,6 +8075,11 @@ setInterval(loadFlows, 10000); // refresh every 10s
       return;
     }
     if (req.method === "GET" && path5 === "/api/run") {
+      res.writeHead(405, { "Allow": "POST", "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Flow execution requires POST and a dashboard token" }));
+      return;
+    }
+    if (req.method === "POST" && path5 === "/api/run") {
       let sendEvent = function(event, data) {
         res.write(`event: ${event}
 data: ${JSON.stringify(data)}
@@ -7821,7 +8094,7 @@ data: ${JSON.stringify(data)}
       }
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "no-store",
         "Connection": "keep-alive"
       });
       const flow = db.getFlow(flowId);
@@ -7851,99 +8124,97 @@ data: ${JSON.stringify(data)}
       return;
     }
     if (req.method === "POST" && path5 === "/api/chat") {
-      let body = "";
-      req.on("data", (chunk) => {
-        body += chunk.toString();
-      });
-      req.on("end", async () => {
-        try {
-          const { message } = JSON.parse(body);
-          const flows = db.listFlows();
-          const runs = db.listRuns(void 0, 20);
-          const runMatch = message.toLowerCase().match(/^run\s+(.+)$/);
-          if (runMatch) {
-            const query = runMatch[1].trim().toLowerCase();
-            const found = flows.find((f) => f.name.toLowerCase().includes(query) || f.id === query);
-            if (found) {
-              try {
-                const result = await executeFlow(found.id);
-                res.writeHead(200, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({
-                  reply: `Running "${found.name}"...`,
-                  runResult: { passed: result.passed, duration: result.duration, error: result.error }
-                }));
-              } catch (err) {
-                res.writeHead(200, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ reply: `Error running flow: ${err.message}`, runResult: { passed: false } }));
-              }
-              return;
+      try {
+        const input = await parseJsonBody(req);
+        if (typeof input.message !== "string" || !input.message.trim() || input.message.length > 4e3) throw new Error("Message must be between 1 and 4000 characters");
+        const message = input.message.trim();
+        const flows = db.listFlows();
+        const runs = db.listRuns(void 0, 20);
+        const runMatch = message.toLowerCase().match(/^run\s+(.+)$/);
+        if (runMatch) {
+          const query = runMatch[1].trim().toLowerCase();
+          const found = flows.find((f) => f.name.toLowerCase().includes(query) || f.id === query);
+          if (found) {
+            try {
+              const result = await executeFlow(found.id);
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({
+                reply: `Running "${found.name}"...`,
+                runResult: { passed: result.passed, duration: result.duration, error: result.error }
+              }));
+            } catch (err) {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ reply: `Error running flow: ${err.message}`, runResult: { passed: false } }));
             }
+            return;
           }
-          const flowList = flows.map((f) => `- ${f.name} (id: ${f.id})`).join("\n");
-          const recentRuns = runs.slice(0, 10).map((r) => {
-            const f = flows.find((fl) => fl.id === r.flowId);
-            return `- ${f?.name || r.flowId}: ${r.status} (${r.duration}ms) at ${r.startedAt}`;
-          }).join("\n");
-          const systemPrompt = `You are GhostRun's assistant. GhostRun is a browser automation CLI tool.
+        }
+        const flowList = flows.map((f) => `- ${f.name} (id: ${f.id})`).join("\n");
+        const recentRuns = runs.slice(0, 10).map((r) => {
+          const f = flows.find((fl) => fl.id === r.flowId);
+          return `- ${f?.name || r.flowId}: ${r.status} (${r.duration}ms) at ${r.startedAt}`;
+        }).join("\n");
+        const systemPrompt = `You are GhostRun's assistant. GhostRun is a browser automation CLI tool.
 Current flows:
 ${flowList || "(none)"}
 Recent runs:
 ${recentRuns || "(none)"}
 Answer briefly and helpfully. To run a flow, the user can type "run <flow-name>".`;
-          let reply = "";
-          try {
-            const ollamaRes = await fetch("http://localhost:11434/api/chat", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
-                model: "gemma3:4b",
-                stream: false,
-                messages: [
-                  { role: "system", content: systemPrompt },
-                  { role: "user", content: message }
-                ]
-              }),
-              signal: AbortSignal.timeout(getOllamaTimeoutMs(15e3))
-            });
-            const d = await ollamaRes.json();
-            reply = d.message?.content || "(no response)";
-          } catch {
-            const apiKey = process.env.ANTHROPIC_API_KEY;
-            if (apiKey) {
-              try {
-                const Anthropic = (await import("@anthropic-ai/sdk")).default;
-                const client = new Anthropic({ apiKey });
-                const msg = await client.messages.create({
-                  model: "claude-3-5-haiku-20241022",
-                  max_tokens: 512,
-                  system: systemPrompt,
-                  messages: [{ role: "user", content: message }]
-                });
-                reply = msg.content[0].text || "(no response)";
-              } catch {
-                reply = "AI is not available. Install Ollama: https://ollama.ai";
-              }
-            } else {
-              reply = "AI is not available. Install Ollama (https://ollama.ai) or set ANTHROPIC_API_KEY.";
+        let reply = "";
+        try {
+          const ollamaRes = await fetch("http://localhost:11434/api/chat", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              model: "gemma3:4b",
+              stream: false,
+              messages: [
+                { role: "system", content: systemPrompt },
+                { role: "user", content: message }
+              ]
+            }),
+            signal: AbortSignal.timeout(getOllamaTimeoutMs(15e3))
+          });
+          const d = await ollamaRes.json();
+          reply = d.message?.content || "(no response)";
+        } catch {
+          const apiKey = process.env.ANTHROPIC_API_KEY;
+          if (apiKey) {
+            try {
+              const Anthropic = (await import("@anthropic-ai/sdk")).default;
+              const client = new Anthropic({ apiKey });
+              const msg = await client.messages.create({
+                model: "claude-3-5-haiku-20241022",
+                max_tokens: 512,
+                system: systemPrompt,
+                messages: [{ role: "user", content: message }]
+              });
+              reply = msg.content[0].text || "(no response)";
+            } catch {
+              reply = "AI is not available. Install Ollama: https://ollama.ai";
             }
+          } else {
+            reply = "AI is not available. Install Ollama (https://ollama.ai) or set ANTHROPIC_API_KEY.";
           }
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ reply }));
-        } catch (err) {
-          res.writeHead(500);
-          res.end(JSON.stringify({ error: err.message }));
         }
-      });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ reply }));
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: err.message }));
+      }
       return;
     }
     res.writeHead(404);
     res.end("Not found");
   });
-  server.listen(port, () => {
+  server.requestTimeout = 15e3;
+  server.headersTimeout = 1e4;
+  server.listen(port, "127.0.0.1", () => {
     printLogo();
     divider();
     console.log(import_chalk.default.bold(`
-  Dashboard running at: `) + import_chalk.default.cyan(`http://localhost:${port}`));
+  Dashboard running at: `) + import_chalk.default.cyan(`http://127.0.0.1:${port}`));
     console.log(import_chalk.default.gray("  Press Ctrl+C to stop.\n"));
   });
   process.on("SIGINT", () => {
@@ -11842,6 +12113,9 @@ async function runSecurityAudit(exitOnFailure = true) {
   if (config.policies?.allowAutoRepairApply) {
     warnings.push("allowAutoRepairApply is enabled \u2014 flows may mutate without review outside CI");
   }
+  if (readSingleConfig(PROJECT_CONFIG_PATH).policies?.allowPageScripts === true) {
+    warnings.push("allowPageScripts is enabled \u2014 trusted flows may execute JavaScript inside browser pages");
+  }
   console.log(import_chalk.default.bold("  Passed"));
   if (passes.length === 0) console.log(import_chalk.default.gray("  (none)"));
   for (const p of passes) console.log(`  ${import_chalk.default.green("\u2713")} ${p}`);
@@ -11952,9 +12226,13 @@ async function runDoctor() {
     const desc = detail ? import_chalk.default.gray(" \u2014 " + detail) : "";
     console.log(`  [${badge}] ${label}${desc}`);
   };
-  const rawVer = process.version;
-  const major = parseInt(rawVer.replace("v", "").split(".")[0], 10);
-  check("Node.js >= 18", major >= 18, `${rawVer}`);
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  const runtimeOkay = (major > 22 || major === 22 && minor >= 14) && Number(process.versions.napi ?? 0) >= 10;
+  check(
+    "Node.js >= 22.14.0 and Node-API >= 10",
+    runtimeOkay,
+    `${process.version} (Node-API ${process.versions.napi ?? "unavailable"}) \u2014 use a current patched Node 22 or 24 LTS`
+  );
   let chromiumInstalled = false;
   let chromiumDetail = "could not resolve Chromium executable path \u2014 run: npx playwright install chromium";
   try {
@@ -11978,7 +12256,7 @@ async function runDoctor() {
   const activeProfileName = readConfig().activeProfile || null;
   const activeProfileObj = activeProfileName ? getProfile(activeProfileName) : null;
   check("Active profile", !!activeProfileName, activeProfileName || "none \u2014 use: ghostrun profile use <name>");
-  if (activeProfileObj?.services && (isEmailBridgeEnabled(activeProfileObj.services) || activeProfileObj.services.webhook || activeProfileObj.services.postgres?.connectionSecret)) {
+  if (activeProfileObj?.services && (isEmailBridgeEnabled(activeProfileObj.services) || activeProfileObj.services.webhook || activeProfileObj.services.postgres?.connectionSecret || activeProfileObj.services.mysql?.connectionSecret)) {
     const svcResults = await runServicesDoctor(activeProfileObj.services);
     for (const r of svcResults) {
       check(`Service: ${r.name}`, r.ok, r.detail);
