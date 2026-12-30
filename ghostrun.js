@@ -1799,6 +1799,150 @@ var fs3 = __toESM(require("fs"));
 var path3 = __toESM(require("path"));
 var http = __toESM(require("http"));
 var crypto2 = __toESM(require("crypto"));
+
+// mysql-readonly.ts
+var import_node_crypto2 = require("node:crypto");
+var ACCEPTED_PARENS = /* @__PURE__ */ new Set([
+  "SELECT",
+  "IN",
+  "NOT",
+  "EXISTS",
+  "AND",
+  "OR",
+  "WHERE",
+  "HAVING",
+  "ON",
+  "WHEN",
+  "THEN",
+  "ELSE",
+  "FROM",
+  "JOIN",
+  "AS",
+  "COUNT",
+  "SUM",
+  "MIN",
+  "MAX",
+  "AVG",
+  "COALESCE",
+  "NULLIF",
+  "CAST",
+  "ABS",
+  "ROUND",
+  "LOWER",
+  "UPPER",
+  "LENGTH",
+  "CHAR_LENGTH"
+]);
+function validateMysqlSelect(sql, params) {
+  if (typeof sql !== "string" || !sql.length || sql.length > 16384 || !/^\s*SELECT\b/i.test(sql) || /[^\x09\x0a\x0d\x20-\x7e]/.test(sql) || /[;@'"\\{}]|\/\*|\*\/|--|#|:=/.test(sql) || /\b(?:INTO|FOR|LOCK|CALL|PROCEDURE|OUTFILE|DUMPFILE|UNION)\b/i.test(sql)) {
+    throw new Error("MySQL fixture steps accept one read-only SELECT with bound parameters");
+  }
+  for (const match of sql.matchAll(/([\w.$`]+)\s*\(/g)) {
+    if (!ACCEPTED_PARENS.has(match[1].toUpperCase())) throw new Error("Unsupported MySQL fixture SELECT syntax");
+  }
+  if (!Array.isArray(params) || params.length > 100 || params.some((v) => v !== null && typeof v !== "boolean" && !(typeof v === "string" && v.length <= 16384) && !(typeof v === "number" && Number.isFinite(v)))) {
+    throw new Error("Invalid MySQL fixture parameters");
+  }
+}
+function parseMysqlFixtureUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "mysql:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || !url.username || !url.password || !/^\/[A-Za-z0-9_]+$/.test(url.pathname) || url.search || url.hash) throw new Error();
+    const port = Number(url.port || 3306);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
+    return {
+      host: url.hostname === "[::1]" ? "::1" : url.hostname,
+      port,
+      user: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+      database: url.pathname.slice(1)
+    };
+  } catch {
+    throw new Error("Expected an explicit loopback MySQL fixture connection URL");
+  }
+}
+function parseMysqlFixtureServerKey(value) {
+  try {
+    if (!value || value.length > 8192 || !value.trim().startsWith("-----BEGIN PUBLIC KEY-----")) throw new Error();
+    const key = (0, import_node_crypto2.createPublicKey)(value);
+    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) throw new Error();
+    return key;
+  } catch {
+    throw new Error("A trusted MySQL fixture RSA public key is required");
+  }
+}
+async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
+  validateMysqlSelect(sql, params);
+  if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(connectionSecret)) throw new Error("Invalid MySQL fixture secret reference");
+  const value = process.env[connectionSecret];
+  if (!value) throw new Error("MySQL fixture connection secret is not set");
+  const config = parseMysqlFixtureUrl(value);
+  const serverPublicKey = parseMysqlFixtureServerKey(process.env[connectionSecret + "_SERVER_PUBLIC_KEY"]);
+  let phase = "driver";
+  try {
+    const { createConnection } = await import("mysql2/promise");
+    phase = "connect";
+    const connection = await createConnection({
+      ...config,
+      connectTimeout: 5e3,
+      multipleStatements: false,
+      supportBigNumbers: true,
+      bigNumberStrings: true,
+      serverPublicKey,
+      allowPublicKeyRetrieval: false
+    });
+    const deadline = setTimeout(() => connection.destroy(), 5e3);
+    try {
+      phase = "configure";
+      await connection.query("SET SESSION sql_select_limit = 1000");
+      phase = "transaction";
+      await connection.query("START TRANSACTION READ ONLY");
+      phase = "execute";
+      const [rows] = await connection.execute(sql, params);
+      phase = "result";
+      if (!Array.isArray(rows) || rows.length > 1e3 || rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))) throw new Error();
+      if (Buffer.byteLength(JSON.stringify(rows), "utf8") > 262144) throw new Error();
+      return rows;
+    } finally {
+      clearTimeout(deadline);
+      connection.destroy();
+    }
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : void 0;
+    const known = /* @__PURE__ */ new Set([
+      "ER_ACCESS_DENIED_ERROR",
+      "ER_DBACCESS_DENIED_ERROR",
+      "ER_NOT_SUPPORTED_AUTH_MODE",
+      "ER_UNKNOWN_SYSTEM_VARIABLE",
+      "ER_PARSE_ERROR",
+      "ER_TABLEACCESS_DENIED_ERROR",
+      "ER_SPECIFIC_ACCESS_DENIED_ERROR",
+      "ER_WRONG_ARGUMENTS",
+      "ER_NOT_SUPPORTED_YET",
+      "ER_BAD_DB_ERROR",
+      "ECONNREFUSED",
+      "ETIMEDOUT",
+      "PROTOCOL_CONNECTION_LOST",
+      "ER_NO_SUCH_TABLE",
+      "ER_BAD_FIELD_ERROR",
+      "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED"
+    ]);
+    const suffix = typeof code === "string" && known.has(code) ? ": " + code : "";
+    throw new Error("MySQL fixture read-only query failed (" + phase + suffix + ")");
+  }
+}
+
+// service-bridge.ts
+function resolveDbService(services, requested) {
+  if (requested !== void 0 && requested !== "postgres" && requested !== "mysql") throw new Error("Invalid databaseEngine");
+  if (requested === void 0 && services?.postgres?.connectionSecret && services?.mysql?.connectionSecret) {
+    throw new Error("Choose databaseEngine when both MySQL and PostgreSQL are configured");
+  }
+  const engine = requested ?? (services?.mysql?.connectionSecret ? "mysql" : "postgres");
+  const connectionSecret = services?.[engine]?.connectionSecret;
+  if (!connectionSecret) throw new Error("Missing profile.services." + engine + ".connectionSecret");
+  return { engine, connectionSecret };
+}
 var hookServer = null;
 function isEmailBridgeEnabled(services) {
   const provider = services?.email?.provider;
@@ -1952,7 +2096,7 @@ function startHookCatcher(port = 8787) {
 }
 async function runServicesDoctor(services) {
   const results = [];
-  if (!services || !isEmailBridgeEnabled(services) && !isWebhookBridgeEnabled(services) && !services.postgres?.connectionSecret) {
+  if (!services || !isEmailBridgeEnabled(services) && !isWebhookBridgeEnabled(services) && !services.postgres?.connectionSecret && !services.mysql?.connectionSecret) {
     results.push({
       name: "Service Bridge",
       ok: true,
@@ -1994,6 +2138,10 @@ async function runServicesDoctor(services) {
       detail: url ? "Connection secret env var set" : `Missing env ${services.postgres.connectionSecret}`
     });
   }
+  if (services?.mysql?.connectionSecret) {
+    const present = !!process.env[services.mysql.connectionSecret];
+    results.push({ name: "MySQL fixture", ok: present, detail: present ? "Connection secret env var set" : "Connection secret env var missing" });
+  }
   return results;
 }
 async function runSqlFixtures(fixtures, connectionSecret) {
@@ -2034,7 +2182,9 @@ async function withPgClient(connectionSecret, fn) {
     await client.end();
   }
 }
-async function runDbQuery(connectionSecret, sql, params = []) {
+async function runDbQuery(connectionSecret, sql, params = [], engine = "postgres") {
+  if (engine === "mysql") return runMysqlReadOnlyQuery(connectionSecret, sql, params);
+  if (engine !== "postgres") throw new Error("Invalid databaseEngine");
   return withPgClient(connectionSecret, async (query) => {
     const result = await query(sql, params);
     return result.rows || [];
@@ -2042,7 +2192,12 @@ async function runDbQuery(connectionSecret, sql, params = []) {
 }
 async function assertDbQuery(connectionSecret, sql, expected, opts = {}) {
   const assertType = opts.assertType || "scalar";
-  const rows = await runDbQuery(connectionSecret, sql, opts.params || []);
+  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine);
+  if (opts.engine === "mysql") {
+    const matches = assertType === "empty" ? rows.length === 0 : assertType === "count" ? /^\d+$/.test(expected) && rows.length === Number(expected) : assertType === "contains" ? JSON.stringify(rows).includes(expected) : assertType === "scalar" ? rows.length > 0 && String(Object.values(rows[0])[0] ?? "") === expected : false;
+    if (!matches) throw new Error("MySQL fixture database assertion failed");
+    return;
+  }
   if (assertType === "empty") {
     if (rows.length !== 0) {
       throw new Error(`db:assert expected 0 rows, got ${rows.length}: ${JSON.stringify(rows).slice(0, 200)}`);
@@ -5258,13 +5413,12 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
     }
     case "db:query": {
       if (!ctx) throw new Error("db:query requires execution context");
-      const pg = ctx.profileServices?.postgres;
-      if (!pg?.connectionSecret) throw new Error("db:query requires profile.services.postgres.connectionSecret");
-      const sql = resolveVarsDeep(node.value || node.sql || "", ctx);
-      if (!sql) throw new Error("db:query requires value or sql field");
+      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const sql = engine === "mysql" ? typeof node.sql === "string" ? node.sql : "" : resolveVarsDeep(node.value || node.sql || "", ctx);
+      if (!sql) throw new Error(engine === "mysql" ? "MySQL fixture db:query requires raw sql and bound params" : "db:query requires value or sql field");
       const paramsRaw = node.params || [];
       const params = paramsRaw.map((p2) => resolveVarsDeep(p2, ctx));
-      const rows = await runDbQuery(pg.connectionSecret, sql, params);
+      const rows = await runDbQuery(connectionSecret, sql, params, engine);
       const varName = node.variable || "queryResult";
       ctx.variables[varName] = JSON.stringify(rows);
       ctx.variables[`${varName}Count`] = String(rows.length);
@@ -5272,20 +5426,20 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
         const firstVal = Object.values(rows[0])[0];
         ctx.variables[`${varName}Scalar`] = firstVal === null || firstVal === void 0 ? "" : String(firstVal);
       }
-      node.__extracted = { variable: varName, value: JSON.stringify(rows).slice(0, 200) };
+      if (engine === "postgres") node.__extracted = { variable: varName, value: JSON.stringify(rows).slice(0, 200) };
+      else if (rows.length === 0) ctx.variables[`${varName}Scalar`] = "";
       break;
     }
     case "db:assert": {
       if (!ctx) throw new Error("db:assert requires execution context");
-      const pg = ctx.profileServices?.postgres;
-      if (!pg?.connectionSecret) throw new Error("db:assert requires profile.services.postgres.connectionSecret");
-      const sql = resolveVarsDeep(node.value || node.sql || "", ctx);
-      if (!sql) throw new Error("db:assert requires value or sql field");
+      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const sql = engine === "mysql" ? typeof node.sql === "string" ? node.sql : "" : resolveVarsDeep(node.value || node.sql || "", ctx);
+      if (!sql) throw new Error(engine === "mysql" ? "MySQL fixture db:assert requires raw sql and bound params" : "db:assert requires value or sql field");
       const expected = resolveVarsDeep(node.expected || "", ctx);
       const assertType = node.assertType || node.assert || "scalar";
       const paramsRaw = node.params || [];
       const params = paramsRaw.map((p2) => resolveVarsDeep(p2, ctx));
-      await assertDbQuery(pg.connectionSecret, sql, expected, { assertType, params });
+      await assertDbQuery(connectionSecret, sql, expected, { assertType, params, engine });
       break;
     }
     case "services:seed": {
@@ -12102,7 +12256,7 @@ async function runDoctor() {
   const activeProfileName = readConfig().activeProfile || null;
   const activeProfileObj = activeProfileName ? getProfile(activeProfileName) : null;
   check("Active profile", !!activeProfileName, activeProfileName || "none \u2014 use: ghostrun profile use <name>");
-  if (activeProfileObj?.services && (isEmailBridgeEnabled(activeProfileObj.services) || activeProfileObj.services.webhook || activeProfileObj.services.postgres?.connectionSecret)) {
+  if (activeProfileObj?.services && (isEmailBridgeEnabled(activeProfileObj.services) || activeProfileObj.services.webhook || activeProfileObj.services.postgres?.connectionSecret || activeProfileObj.services.mysql?.connectionSecret)) {
     const svcResults = await runServicesDoctor(activeProfileObj.services);
     for (const r of svcResults) {
       check(`Service: ${r.name}`, r.ok, r.detail);

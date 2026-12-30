@@ -10,7 +10,7 @@ This guide walks you through everything from installation to running flows in a 
 
 ## Prerequisites
 
-- Node.js 22.14.0+ with Node-API 10 for the forthcoming alpha.19 source (prefer a current patched Node 22 or 24 LTS); published alpha.18 retains Node 20+
+- Node.js 22.14.0+ with Node-API 10 for alpha.19 (prefer a current patched Node 22 or 24 LTS)
 - npm 9 or later
 - A terminal (macOS, Linux, or WSL on Windows)
 
@@ -18,10 +18,10 @@ This guide walks you through everything from installation to running flows in a 
 
 ## 1. Installation
 
-This guide covers the 2.0 alpha.18 pilot, not npm stable `latest` (currently 1.3.0). Use Node.js 20 for alpha.18 if its older native binding is needed; the forthcoming alpha.19 uses bundled N-API native SQLite. See [native runtime requirements](native-runtime.md). Pin the CLI globally with npm:
+This guide covers the 2.0 alpha.19 pilot, not npm stable `latest` (currently 1.3.0). Alpha.19 uses bundled N-API native SQLite; Node 20 is unsupported. See [native runtime requirements](native-runtime.md). Pin the CLI globally with npm:
 
 ```bash
-npm install -g ghostrun-cli@2.0.0-alpha.18
+npm install -g ghostrun-cli@2.0.0-alpha.19
 ```
 
 Then run the init command. This sets up the local data directory (`~/.ghostrun/`) and installs the Playwright browsers GhostRun uses for browser automation:
@@ -37,7 +37,7 @@ When you run GhostRun **inside your app repo**, it also creates a **project work
 Verify everything is working:
 
 ```bash
-ghostrun --version  # Must report 2.0.0-alpha.18
+ghostrun --version  # Must report 2.0.0-alpha.19
 ```
 
 ---
@@ -522,7 +522,7 @@ If a check fails, doctor prints a short explanation and a fix command. Run docto
 
 ```bash
 # Install and set up
-npm install -g ghostrun-cli@2.0.0-alpha.18
+npm install -g ghostrun-cli@2.0.0-alpha.19
 ghostrun init
 
 # Create flows

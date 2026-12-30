@@ -8,6 +8,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2.0.0-alpha.19] — 2026-12-30
+
+### Changed
+
+- Require Node 22.14.0+ and Node-API 10; pin better-sqlite3 13.2.0 with bundled native SQLite 3.54.1 artifacts. Node 20 is unsupported.
+- Verify fresh package installations and real CLI pass, fail, empty suite and repeated runs across supported operating systems.
+
+### Fixed
+
+- Harden the local dashboard with loopback binding, Host/Origin checks, request-token protections, output escaping, and a restrictive CSP. This is not a public dashboard or a multi-user authentication system.
+- Explicit opt-in for project page scripts in CI.
+
+### Experimental
+
+- Add local synthetic MySQL read-only query and assertion checks with bound parameters, independently trusted fixture authentication key, and least-privilege reader. Remote application databases are not supported by this experiment.
+
 ## [2.0.0-alpha.18] — 2026-12-28
 
 ### Fixed
