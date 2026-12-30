@@ -1760,6 +1760,7 @@ var http = __toESM(require("http"));
 var crypto2 = __toESM(require("crypto"));
 
 // mysql-readonly.ts
+var import_node_crypto = require("node:crypto");
 var ACCEPTED_PARENS = /* @__PURE__ */ new Set([
   "SELECT",
   "IN",
@@ -1819,12 +1820,23 @@ function parseMysqlFixtureUrl(value) {
     throw new Error("Expected an explicit loopback MySQL fixture connection URL");
   }
 }
+function parseMysqlFixtureServerKey(value) {
+  try {
+    if (!value || value.length > 8192 || !value.trim().startsWith("-----BEGIN PUBLIC KEY-----")) throw new Error();
+    const key = (0, import_node_crypto.createPublicKey)(value);
+    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) throw new Error();
+    return key;
+  } catch {
+    throw new Error("A trusted MySQL fixture RSA public key is required");
+  }
+}
 async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
   validateMysqlSelect(sql, params);
   if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(connectionSecret)) throw new Error("Invalid MySQL fixture secret reference");
   const value = process.env[connectionSecret];
   if (!value) throw new Error("MySQL fixture connection secret is not set");
   const config = parseMysqlFixtureUrl(value);
+  const serverPublicKey = parseMysqlFixtureServerKey(process.env[connectionSecret + "_SERVER_PUBLIC_KEY"]);
   let phase = "driver";
   try {
     const { createConnection } = await import("mysql2/promise");
@@ -1834,7 +1846,9 @@ async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
       connectTimeout: 5e3,
       multipleStatements: false,
       supportBigNumbers: true,
-      bigNumberStrings: true
+      bigNumberStrings: true,
+      serverPublicKey,
+      allowPublicKeyRetrieval: false
     });
     const deadline = setTimeout(() => connection.destroy(), 5e3);
     try {
@@ -1869,7 +1883,8 @@ async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
       "ETIMEDOUT",
       "PROTOCOL_CONNECTION_LOST",
       "ER_NO_SUCH_TABLE",
-      "ER_BAD_FIELD_ERROR"
+      "ER_BAD_FIELD_ERROR",
+      "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED"
     ]);
     const suffix = typeof code === "string" && known.has(code) ? ": " + code : "";
     throw new Error("MySQL fixture read-only query failed (" + phase + suffix + ")");

@@ -65,7 +65,11 @@ jobs:
         env:
           GHOSTRUN_MYSQL_TEST_URL: mysql://ghostrun_reader:fixture-reader-only@127.0.0.1:${{ job.services.mysql.ports[3306] }}/ghostrun_fixture
           GHOSTRUN_PG_TEST_URL: postgres://ghostrun_reader:fixture-reader-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/ghostrun_fixture
-        run: npx vitest run tests/unit/mysql-readonly.test.ts tests/unit/service-bridge.test.ts tests/e2e/mysql-fixture.test.ts tests/e2e/postgres-fixture-compat.test.ts
+        run: |
+          # Read the trusted public key directly from the disposable service.
+          # Never enable authentication key retrieval over the SQL connection.
+          export GHOSTRUN_MYSQL_TEST_URL_SERVER_PUBLIC_KEY="$(docker exec "${{ job.services.mysql.id }}" cat /var/lib/mysql/public_key.pem)"
+          npx vitest run tests/unit/mysql-readonly.test.ts tests/unit/service-bridge.test.ts tests/e2e/mysql-fixture.test.ts tests/e2e/postgres-fixture-compat.test.ts
       - name: Unit regressions
         run: npm run test:unit
       - name: Audit production dependencies

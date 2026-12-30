@@ -13,7 +13,7 @@ In your isolated project profile:
 }
 ```
 
-Set the named environment variable to the local synthetic connection URL, not a URL in source control or a command log. Format: `mysql://user:password@127.0.0.1:3306/database`.
+Set the named environment variable to the local synthetic connection URL, not a URL in source control or a command log. Format: `mysql://user:password@127.0.0.1:3306/database`. Also set `GHOSTRUN_MYSQL_TEST_URL_SERVER_PUBLIC_KEY` to the trusted PEM RSA public key obtained directly from the disposable MySQL server, e.g. its `public_key.pem`. Never fetch an unverified key over the connection. The pinned authentication key is not transport encryption; this feature is strictly local and synthetic.
 
 Example step (use raw `sql`, not `value`; bind all values as parameters):
 

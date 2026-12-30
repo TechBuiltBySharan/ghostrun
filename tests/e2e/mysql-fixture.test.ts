@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DatabaseManager } from '../../packages/database/src/manager';
-import { parseMysqlFixtureUrl, runMysqlReadOnlyQuery } from '../../mysql-readonly';
+import { parseMysqlFixtureUrl, parseMysqlFixtureServerKey, runMysqlReadOnlyQuery } from '../../mysql-readonly';
 
 const fixtureUrl = process.env.GHOSTRUN_MYSQL_TEST_URL;
 const suite = fixtureUrl ? describe : describe.skip;
@@ -18,7 +18,8 @@ suite('MySQL fixture through exact built CLI', () => {
     const { createConnection } = await import('mysql2/promise');
     try {
       const probe = await createConnection({ ...opts, connectTimeout: 5000, multipleStatements: false,
-        supportBigNumbers: true, bigNumberStrings: true });
+        supportBigNumbers: true, bigNumberStrings: true, allowPublicKeyRetrieval: false,
+        serverPublicKey: parseMysqlFixtureServerKey(process.env.GHOSTRUN_MYSQL_TEST_URL_SERVER_PUBLIC_KEY) });
       try { await probe.query('SELECT 1'); } finally { probe.destroy(); }
     } catch (error) {
       const info = error as { code?: unknown; errno?: unknown; sqlState?: unknown; message?: unknown };

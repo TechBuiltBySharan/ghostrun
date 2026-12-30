@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseMysqlFixtureUrl, validateMysqlSelect, runMysqlReadOnlyQuery } from '../../mysql-readonly';
+import { parseMysqlFixtureUrl, parseMysqlFixtureServerKey, validateMysqlSelect, runMysqlReadOnlyQuery } from '../../mysql-readonly';
+import { generateKeyPairSync } from 'node:crypto';
 import { resolveDbService } from '../../service-bridge';
 
 describe('MySQL local read-only adapter', () => {
@@ -36,6 +37,14 @@ describe('MySQL local read-only adapter', () => {
     expect(() => resolveDbService(s,undefined)).toThrow(/Choose databaseEngine/);
     expect(() => resolveDbService({postgres:s.postgres},'mysql')).toThrow(/Missing profile.services.mysql/);
     expect(() => resolveDbService(s,'sqlite')).toThrow(/Invalid databaseEngine/);
+  });
+  it('requires an independently trusted RSA public key of at least 2048 bits', () => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = publicKey.export({type:'spki',format:'pem'}).toString();
+    expect(parseMysqlFixtureServerKey(pem).asymmetricKeyType).toBe('rsa');
+    for (const value of [undefined, 'not a key', privateKey.export({type:'pkcs8',format:'pem'}).toString()]) {
+      expect(() => parseMysqlFixtureServerKey(value)).toThrow('A trusted MySQL fixture RSA public key is required');
+    }
   });
   it('fails closed before connecting without an explicit local URL', async () => {
     await expect(runMysqlReadOnlyQuery('NO_SUCH_GHOSTRUN_MYSQL_FIXTURE', 'SELECT ?', [1])).rejects.toThrow('MySQL fixture connection secret is not set');
