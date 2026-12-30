@@ -5826,7 +5826,7 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
           result = await bounded(p.evaluate(expression), Math.max(1, deadline - Date.now()), "condition evaluation timed out");
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          throw new Error("wait:condition evaluation failed: " + (/content security policy|unsafe-eval|CSP/i.test(message) ? "blocked by page CSP" : message));
+          throw new Error("wait:condition failed: " + (/content security policy|unsafe-eval|CSP/i.test(message) ? "blocked by page CSP" : "evaluation failed: " + message));
         }
         if (result) return;
         await new Promise((resolve4) => setTimeout(resolve4, Math.min(50, Math.max(0, deadline - Date.now()))));

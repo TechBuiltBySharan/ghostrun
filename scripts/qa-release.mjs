@@ -218,7 +218,9 @@ async function main(){
   const s=createServer(),p=await listen(s);await close(s);const child=spawn(process.execPath,[cli,'serve','--ui','--port',String(p)],{cwd:project,env,stdio:'ignore'}); 
   const call=(method,route,headers={},body)=>new Promise((resolve,reject)=>{const q=request({hostname:'127.0.0.1',port:p,method,path:route,headers:{...headers,...(body?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}:{})}},r=>{let body='';r.on('data',c=>body+=c);r.on('end',()=>resolve({status:r.statusCode,headers:r.headers,body}))});q.on('error',reject);q.setTimeout(5000,()=>q.destroy());q.end(body)});
   try {let reply;for(let i=0;i<100;i++){try{reply=await call('GET','/');break}catch{await new Promise(r=>setTimeout(r,100))}} assert.equal(reply?.status,200);
-   const tcp=fs.readFileSync('/proc/net/tcp','utf8');const lines=tcp.split('\n').filter(l=>l.includes(':'+p.toString(16).toUpperCase().padStart(4,'0')+' ')&&l.trim().split(/\s+/)[3]==='0A');assert(lines.some(l=>l.includes('0100007F:')));assert(!lines.some(l=>l.includes('00000000:')));
+   const portHex=p.toString(16).toUpperCase().padStart(4,'0');
+   const listeners=['/proc/net/tcp','/proc/net/tcp6'].flatMap(file=>fs.readFileSync(file,'utf8').split('\n').map(line=>line.trim().split(/\s+/)).filter(cols=>cols[3]==='0A'&&cols[1]?.endsWith(':'+portHex)).map(cols=>cols[1]));
+   assert.deepEqual(listeners,['0100007F:'+portHex],'Dashboard listener must be exactly IPv4 loopback');
    const csp=reply.headers['content-security-policy'];assert.match(csp,/script-src 'nonce-/);assert(!csp.includes("'unsafe-eval'"));
    assert.equal((await call('GET','/api/flows',{Host:'bad.example'})).status,403);assert.equal((await call('GET','/api/flows',{Origin:'https://bad.example'})).status,403);
    const body=JSON.stringify({command:'status',args:[]});assert.equal((await call('POST','/api/commands/run',{},body)).status,403);const token=reply.body.match(/const DASHBOARD_TOKEN = '([a-f0-9]{64})'/)?.[1];assert(token);
@@ -227,10 +229,18 @@ async function main(){
  });
  await check('F3','Installed consumer npm audit zero',async()=>{const r=ensureCode(await cmd('npm',['audit','--omit=dev','--json'],{cwd:consumer,env:process.env}),0);assert.equal(JSON.parse(r.stdout).metadata.vulnerabilities.total,0)});
  await check('F4','Actual browser + API fixture: no non-target network connect',async()=>{
-  for(const name of ['correct','exit-pass','stale']){const trace=path.join(work,'trace-'+name+'.log');const r=await cmd('strace',['-f','-qq','-e','trace=connect,sendto,sendmsg,sendmmsg','-o',trace,process.execPath,cli,'run',name,...(name==='stale'?[]:defaultFlags),'--output','json'],{timeout:90_000});ensureCode(r,name==='stale'?1:0);
+  for(const name of ['correct','exit-pass','stale']){const trace=path.join(work,'trace-'+name+'.log');const r=await cmd('strace',['-f','-qq','-yy','-e','trace=connect,sendto,sendmsg,sendmmsg','-o',trace,process.execPath,cli,'run',name,...(name==='stale'?[]:defaultFlags),'--output','json'],{timeout:90_000});ensureCode(r,name==='stale'?1:0);
   const lines=fs.readFileSync(trace,'utf8').split('\n').filter(l=>/sa_family=AF_INET6?[,}]/.test(l));
   assert(lines.some(l=>l.includes('127.0.0.1')),'No fixture network activity captured');
-  for(const l of lines)assert((l.includes('127.0.0.1')||l.includes('"::1"'))&&l.includes('htons('+new URL(origin).port+')'),'Non-target network connection attempted: '+l)}
+  for(const l of lines){
+   // Chromium's IPv6 reachability heuristic uses a UDP connect only to ask the
+   // kernel whether a route exists. ENETUNREACH proves this specific probe
+   // transmitted nothing. Never exempt successful external connects or sends.
+   // https://chromium.googlesource.com/chromium/src/+/main/net/dns/
+   const failedRouteProbe=/connect\(\d+<UDPv6:[^>]*>.*,.*sa_family=AF_INET6/.test(l)&&l.includes('htons(443)')&&l.includes('"2001:4860:4860::8888"')&&l.includes('= -1 ENETUNREACH');
+   if(failedRouteProbe)continue;
+   assert((l.includes('sin_addr=inet_addr("127.0.0.1")')||l.includes('inet_pton(AF_INET6, "::1"'))&&l.includes('htons('+new URL(origin).port+')'),'Non-target network connection attempted: '+l)
+  }}
  });
  await mysqlGate();
 }
