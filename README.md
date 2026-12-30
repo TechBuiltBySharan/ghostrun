@@ -21,7 +21,7 @@ Record browser flows once, replay them in CI, monitor staging, and let AI assist
 | Multi-tenant verification | `db:query` / `db:assert` against staging Postgres (RLS checks) |
 | Webhook testing | `webhook:wait`, `webhook:assert`, `assert:webhook-signature` |
 | Flow discovery | `ghostrun explore <url>` — BFS crawl + AI flow suggestions |
-| AI assistant integration | MCP server — 16 tools |
+| AI assistant integration | MCP server for flows, suites, results and repairs |
 | CI/CD gate | `--ci`, JUnit, `report publish`, GitHub issues |
 | Failure reporting | Evidence bundle + Run Report v2 per run |
 | Self-healing | Reviewable repair proposals (never silent in CI) |
@@ -40,7 +40,32 @@ npx --no-install ghostrun audit
 
 For a global CLI (used in the examples below), run `npm install -g ghostrun-cli@2.0.0-alpha.19`. For project-local installations, prefix the examples with `npx --no-install`. The moving prerelease tag is `npm install -g ghostrun-cli@next`; pin an exact version for CI or shared use. Plain `npm install -g ghostrun-cli` installs stable 1.3.0, which does not support the 2.0 suite commands in this README. This is an alpha pilot, not a promotion of the stable tag. Alpha.19 bundles native SQLite artifacts; installation still depends on platform compatibility and keytar requirements. For browser flows, install the browser matching the locked Playwright dependency.
 
-Use staging or local trusted data only during the pilot. Alpha.19 includes the [local dashboard hardening](docs/security.md). Keep it on loopback; do not expose it to other users or networks. The older alpha.18 dashboard lacks these protections. The published alpha.19 [MySQL checks](docs/mysql-fixture-experiment.md) are local synthetic fixtures only. A separate [staging TLS candidate](docs/mysql-staging-tls.md) is experimental and not yet published.
+Use staging or local trusted data only during the pilot. Alpha.19 includes the [local dashboard hardening](docs/security.md). Keep it on loopback; do not expose it to other users or networks. The older alpha.18 dashboard lacks these protections. The published alpha.19 [MySQL checks](docs/mysql-fixture-experiment.md) are local synthetic fixtures only. The alpha.20 candidate extends this with explicitly authorized [MySQL staging TLS checks](docs/mysql-staging-tls.md). This is experimental, not yet published, and does not support production databases.
+
+## Upgrading to the alpha.20 candidate
+
+These changes describe **unreleased alpha.20 candidate source**. The install commands above continue to pin the published alpha.19 pilot until a separately verified alpha.20 release is available.
+
+- Flow inputs resolve in priority order: explicit `--var KEY=value`, profile `variables`, the project's `.ghostrun.env`, then the process environment. An unresolved placeholder fails the flow (exit 1) instead of being passed through. Invalid configuration, unknown command/flag, explicit missing profile and unsupported Node (<22.14.0) exit 2; actual test failures exit 1.
+- Reimporting an existing flow updates it in place instead of silently creating a duplicate; existing identity and version are retained. Use `ghostrun flow:import file.flow.json --as-new` only for a deliberately distinct import with its own unique name. Duplicate names fail rather than guessing.
+- Page `eval` is disabled by default, including outside CI. The flow action itself is unchanged; migrate only trusted projects as shown below. Do not enable it globally or for imported flows you have not reviewed.
+- Remote MySQL remains experimental: set `policies.allowRemoteMysql=true` in the trusted project's config, list exact staging certificate DNS names in `services.mysql.allowedHosts` (literal IP endpoints are not supported for this initial staging pilot), require TLS certificate chain and hostname verification, and use a separate least-privilege SELECT-only staging account. Production is unsupported. See the [MySQL staging guide](docs/mysql-staging-tls.md).
+
+### Page script migration (trusted projects only)
+
+Before (default, `eval` fails):
+
+```json
+{ "policies": { "allowPageScripts": false } }
+```
+
+After (explicit project-level opt-in): merge the following setting into the trusted project's `.ghostrun/config.json`, preserving its other settings.
+
+```json
+{ "policies": { "allowPageScripts": true } }
+```
+
+Review each page script and the browser target before enabling it; scripts execute in the page's context with the browser session's permissions. Prefer built-in actions for ordinary tests. This is not a sandbox for untrusted JavaScript.
 
 ## Quick Start
 
@@ -70,7 +95,7 @@ ghostrun report publish --dir ./test-results/
 Each app repo gets its own `.ghostrun/`:
 
 - **Commit:** `profiles/`, `flows/`, `suites/`
-- **Gitignore:** `data/`, `runs/`, `auth/secrets/`, `auth/storage-state/`
+- **Gitignore:** `data/`, `runs/`, `auth/secrets/`, `auth/storage-state/`, and the project-root `.ghostrun.env` / `.env` files. Keep secrets out of committed profiles and flows.
 
 Database: `.ghostrun/data/ghostrun.db` (per repo, not global).
 
@@ -108,6 +133,8 @@ Connect Claude Desktop or Cursor to run flows, inspect failures, and review repa
 }
 ```
 
+For the alpha.20 candidate, `run_suite` accepts `suiteName` or its compatibility argument alias `suite`; `list_suites` discovers saved suites, and `get_status` reports runtime package and native SQLite versions. Suite execution uses CI/no-AI mode and returns the actual run result.
+
 Full setup: [MCP-SETUP.md](MCP-SETUP.md) · Agent guide: [AGENTS.md](AGENTS.md)
 
 ## Key commands
@@ -122,7 +149,7 @@ Full setup: [MCP-SETUP.md](MCP-SETUP.md) · Agent guide: [AGENTS.md](AGENTS.md)
 | `ghostrun report publish --create-issues` | CI artifacts + GitHub issue |
 | `ghostrun repair list` | Review failure fixes |
 | `ghostrun doctor` | Health check |
-| `ghostrun services doctor` | Optional Mailpit/webhooks only |
+| `ghostrun services doctor` | Diagnose configured optional integrations; not a live MySQL connection test |
 
 Full reference: [REFERENCE.md](REFERENCE.md)
 

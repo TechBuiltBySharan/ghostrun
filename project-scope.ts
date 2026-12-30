@@ -127,6 +127,23 @@ export interface FlowFilePayload {
   };
 }
 
+function readFlowPayload(filePath: string): FlowFilePayload | null {
+  try {
+    if (!fs.lstatSync(filePath).isFile()) return null;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as FlowFilePayload;
+    if (!raw?.flow || typeof raw.flow.name !== 'string' || !raw.flow.name.trim() ||
+        !raw.flow.graph || typeof raw.flow.graph !== 'object' || Array.isArray(raw.flow.graph)) return null;
+    return raw;
+  } catch { return null; }
+}
+
+function writeFlowPayload(filePath: string, payload: FlowFilePayload): void {
+  // Write a sibling first; a failed write must not truncate an existing flow.
+  const temporary = `${filePath}.${uuidv4()}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(payload, null, 2), { flag: 'wx', mode: 0o600 });
+  fs.renameSync(temporary, filePath);
+}
+
 export function writeFlowFile(flow: {
   id: string;
   name: string;
@@ -134,13 +151,33 @@ export function writeFlowFile(flow: {
   appUrl?: string | null;
   graph: string;
   createdBy?: string;
-}): string {
+}, adoptLegacy = false): string {
   const paths = getProjectPaths();
   ensureProjectDirs(paths);
   let graph: object;
   try { graph = JSON.parse(flow.graph); } catch { graph = {}; }
   const kind = flow.createdBy === 'agent' ? 'generated' : 'browser';
-  const filePath = flowFilePath({ id: flow.id, name: flow.name, createdBy: flow.createdBy }, kind);
+  const files = listFlowFiles();
+  const matching = files.filter(file => readFlowPayload(file)?.flow.id === flow.id);
+  const legacy = files.filter(file => {
+    const raw = readFlowPayload(file);
+    return raw && raw.flow.id === undefined && raw.flow.name.trim().toLowerCase() === flow.name.trim().toLowerCase();
+  });
+  if (matching.length > 1 || (adoptLegacy && legacy.length && (matching.length || legacy.length > 1))) {
+    throw new Error(`Multiple disk files for flow ${flow.id}; resolve them before updating.`);
+  }
+  if (adoptLegacy && !matching.length && legacy.length === 1) matching.push(legacy[0]);
+  else if (!matching.length && legacy.length) {
+    throw new Error('Legacy flow file has no ID; re-import its exact name normally before creating a copy.');
+  }
+  // Preserve the path of the already-associated file (even after a rename).
+  // A short UUID prefix collision or an unrelated file must never be overwritten.
+  let filePath = matching[0] || flowFilePath({ id: flow.id, name: flow.name, createdBy: flow.createdBy }, kind);
+  if (!matching.length && fs.existsSync(filePath)) {
+    if (!readFlowPayload(filePath)?.flow.id) throw new Error(`Unrecognized existing flow file: ${filePath}`);
+    filePath = path.join(path.dirname(filePath), `${flowSlug(flow.name)}-${flow.id}.flow.json`);
+    if (fs.existsSync(filePath)) throw new Error(`Flow file already exists: ${filePath}`);
+  }
   const payload: FlowFilePayload = {
     version: '1.1.0',
     exportedAt: new Date().toISOString(),
@@ -153,7 +190,8 @@ export function writeFlowFile(flow: {
       createdBy: flow.createdBy,
     },
   };
-  fs.writeFileSync(filePath, JSON.stringify(payload, null, 2));
+  const previous = matching.length ? readFlowPayload(filePath) : null;
+  if (!previous || JSON.stringify(previous.flow) !== JSON.stringify(payload.flow)) writeFlowPayload(filePath, payload);
   return filePath;
 }
 
@@ -189,39 +227,69 @@ export interface FlowRecordLike {
 }
 
 export function syncFlowsFromDisk(
-  upsert: (data: { name: string; description?: string; appUrl?: string; graph: object; createdBy?: string }) => FlowRecordLike,
-  findByName: (name: string) => FlowRecordLike | null,
-  update: (id: string, data: Partial<{ name: string; description: string; appUrl: string; graph: object }>) => FlowRecordLike | null,
+  create: (data: { id?: string; name: string; description?: string | null; appUrl?: string | null; graph: object; createdBy?: string }) => FlowRecordLike,
+  findById: (id: string) => FlowRecordLike | null,
+  findExactNames: (name: string) => FlowRecordLike[],
+  update: (id: string, data: Partial<{ name: string; description: string | null; appUrl: string | null; graph: object }>) => FlowRecordLike | null,
 ): { imported: number; updated: number; skipped: number } {
   let imported = 0;
   let updated = 0;
   let skipped = 0;
-  for (const filePath of listFlowFiles()) {
+  const files = listFlowFiles().sort().map(filePath => ({ filePath, raw: readFlowPayload(filePath) }));
+  const byId = new Map<string, number>();
+  const idlessNames = new Map<string, number>();
+  for (const { raw } of files) {
+    if (!raw) continue;
+    const id = raw.flow.id;
+    if (typeof id === 'string' && id) byId.set(id, (byId.get(id) || 0) + 1);
+    else if (id === undefined) {
+      const key = raw.flow.name.trim().toLowerCase();
+      idlessNames.set(key, (idlessNames.get(key) || 0) + 1);
+    }
+  }
+  // Known IDs are authoritative. Do not collapse intentional same-name
+  // copies, nor create new rows on each startup for ambiguous legacy files.
+  // Process ID-bearing files first so a legacy name-only file cannot take
+  // ownership of a row before its real ID-bearing file is restored. Legacy
+  // files remain unchanged until an explicit import adopts the identity.
+  files.sort((a, b) => Number(Boolean(b.raw?.flow.id)) - Number(Boolean(a.raw?.flow.id)));
+  for (const { raw } of files) {
     try {
-      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as FlowFilePayload;
+      if (!raw) { skipped++; continue; }
       const f = raw.flow;
-      if (!f?.name || !f.graph) { skipped++; continue; }
-      const existing = findByName(f.name);
-      if (existing) {
-        update(existing.id, {
-          description: f.description || undefined,
-          appUrl: f.appUrl || undefined,
-          graph: f.graph,
-        });
-        updated++;
+      if (f.id !== undefined && (typeof f.id !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(f.id) ||
+          byId.get(f.id) !== 1)) { skipped++; continue; }
+      let existing: FlowRecordLike | null = null;
+      if (f.id) {
+        existing = findById(f.id);
       } else {
-        upsert({
+        const matches = findExactNames(f.name);
+        if (idlessNames.get(f.name.trim().toLowerCase()) !== 1 || matches.length > 1 ||
+            (matches[0] && byId.has(matches[0].id))) { skipped++; continue; }
+        existing = matches[0] ?? null;
+      }
+      if (existing) {
+        const data = {
           name: f.name,
-          description: f.description || undefined,
-          appUrl: f.appUrl || undefined,
+          description: f.description === undefined ? existing.description : f.description,
+          appUrl: f.appUrl === undefined ? existing.appUrl : f.appUrl,
           graph: f.graph,
-          createdBy: f.createdBy,
-        });
+        };
+        if (existing.name !== data.name || existing.description !== data.description ||
+            existing.appUrl !== data.appUrl || existing.graph !== JSON.stringify(data.graph)) {
+          const result = update(existing.id, data);
+          if (!result) { skipped++; continue; }
+          existing = result;
+          updated++;
+        }
+      } else {
+        existing = create({ id: f.id, name: f.name, description: f.description, appUrl: f.appUrl,
+          graph: f.graph, createdBy: f.createdBy });
         imported++;
       }
-    } catch {
-      skipped++;
-    }
+      // Never rewrite a source file merely because the CLI started.
+    } catch { skipped++; }
   }
   return { imported, updated, skipped };
 }

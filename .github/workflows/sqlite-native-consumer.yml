@@ -105,3 +105,18 @@ jobs:
           cat reject.log
           grep -q EBADENGINE reject.log
           grep -q '>=22.14.0' reject.log
+      - name: Direct CLI and MCP fail before loading native modules on Node 20
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/ghostrun-node20-runtime"
+          cd "$RUNNER_TEMP/ghostrun-node20-runtime"
+          tar -xzf "$RUNNER_TEMP"/ghostrun-candidate/*.tgz
+          for bin in ghostrun.js mcp-server.js; do
+            set +e
+            node "package/$bin" --version > stdout.log 2> stderr.log
+            code=$?
+            set -e
+            test "$code" -eq 2
+            test ! -s stdout.log
+            grep -Fq 'GhostRun needs Node >= 22.14.0' stderr.log
+          done

@@ -8,7 +8,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-- Experimental remote MySQL staging checks with explicit TLS identity mode, independently trusted CA, TLS 1.2/1.3 verification and no plaintext fallback. Existing alpha.19 local fixture behavior remains unchanged.
+## [2.0.0-alpha.20] — release candidate (unpublished)
+
+### Changed
+
+- Resolve initial flow variables from `--var`, profile variables, `.ghostrun.env`, then process environment (highest to lowest priority); unresolved placeholders fail the flow instead of silently continuing.
+- Reimport matching flows in place, retaining the existing identity/version; `--as-new` makes a deliberate separate import explicit, and duplicate names are errors rather than ambiguous matches.
+- Distinguish test failure (exit 1) from invalid configuration, unknown command, missing explicit profile or unsupported Node runtime below 22.14.0 (exit 2).
+
+### Fixed
+
+- Clarify migration for page scripts: `eval` requires explicit trusted-project `policies.allowPageScripts=true`, even outside CI. Global opt-in does not authorize scripts in a project.
+- MCP `list_suites` now reads the same SQLite store as CLI suite:list; `run_suite` accepts the `suite` alias for `suiteName` or rejects invalid arguments. MCP serverInfo now reports the runtime package version.
+- Unresolved step variables stop execution before typing. Secret-looking values are masked in persisted reports and logs; potentially sensitive visual artifacts are omitted rather than imperfectly pixel-masked.
+- Reject unsupported Node before native imports; doctor exits 1 on required failures. JSON stdout remains a single document; JUnit hints go to stderr.
+- Apply compatible audit-driven development dependency security updates and require a full npm audit in CI.
+
+### Experimental
+
+- Remote read-only MySQL staging checks now require explicit trusted-project opt-in, exact configured certificate DNS hostnames and verified TLS identity with a trusted CA (PEM file, Amazon RDS CA bundle, or default system trust). No plaintext fallback; default query timeout 5 seconds and session row limit 1,000. Check SHOW GRANTS FOR CURRENT_USER() and refuse any non-SELECT/USAGE grant with MYSQL_NOT_READ_ONLY. Require a separately provisioned SELECT-only staging account and a read-only session. Production is unsupported. Existing alpha.19 local synthetic fixture mode remains unchanged.
+
+This is a candidate changelog, not a published release or production-readiness certification.
 
 ## [2.0.0-alpha.19] — 2026-12-30
 

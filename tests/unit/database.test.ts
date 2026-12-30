@@ -97,11 +97,11 @@ describe('Database', () => {
       expect(manager.findFlowByName('AUTH GUARD')!.id).toBe(short.id);
     });
 
-    it('findFlowByName returns null for genuinely ambiguous substring queries', () => {
+    it('findFlowByName refuses genuinely ambiguous substring queries', () => {
       manager.createFlow({ name: 'Checkout Flow A' });
       manager.createFlow({ name: 'Checkout Flow B' });
 
-      expect(manager.findFlowByName('Checkout Flow')).toBeNull();
+      expect(() => manager.findFlowByName('Checkout Flow')).toThrow(/Ambiguous flow/);
     });
   });
 

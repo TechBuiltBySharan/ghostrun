@@ -5,10 +5,9 @@
   "services": {
     "mysql": {
       "connectionSecret": "GHOSTRUN_STAGING_MYSQL_URL",
-      "tls": {
-        "mode": "verify-identity",
-        "caSecret": "GHOSTRUN_STAGING_MYSQL_CA"
-      }
+      "allowedHosts": ["staging-db.example.rds.amazonaws.com"],
+      "tlsCa": "amazon-rds",
+      "maxExecutionTimeMs": 5000
     }
   }
 }

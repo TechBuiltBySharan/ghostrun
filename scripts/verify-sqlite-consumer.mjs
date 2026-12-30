@@ -155,7 +155,7 @@ try {
   assert.equal(freshSnapshot.tables.suites.length,3);
   assert.equal(freshSnapshot.tables.suite_flows.length,2);
   assert.equal(freshSnapshot.tables.runs.length,3);
-  assert.equal(freshSnapshot.userVersion,8);
+  assert.equal(freshSnapshot.userVersion,9);
   for (const result of [pass,fail,repeat]) for (const item of result.runIds) {
     assert(freshSnapshot.tables.runs.some(x=>x.id===item.runId),'Persisted run lost');
     assert(freshSnapshot.tables.steps.some(x=>x.run_id===item.runId),'Persisted steps lost');
@@ -171,8 +171,9 @@ try {
     assert.equal(before.userVersion,8);
     const newRun = await suite('new-pass',old,current,'pass',true,1);
     const after = dbSnapshot(old);
-    assert.equal(after.userVersion,before.userVersion);
-    assert.deepEqual(after.schema,before.schema);
+    assert.equal(after.userVersion,9);
+    assert(after.schema.some(row => row.name === 'flow_import_history'), 'Additive import-history migration missing');
+    assert.deepEqual(after.schema.filter(row => row.name !== 'flow_import_history'),before.schema);
     // Existing startup disk sync updates flow.updated_at even when the graph
     // is unchanged; preserve every substantive field/ID and all other rows.
     const flowContents = rows => rows.map(({ updated_at, ...rest }) => rest);

@@ -397,6 +397,13 @@ var init_vault = __esm({
   }
 });
 
+// runtime-guard.ts
+var [major, minor] = process.versions.node.split(".").map(Number);
+if (!(major > 22 || major === 22 && minor >= 14) || Number(process.versions.napi ?? 0) < 10) {
+  process.stderr.write("GhostRun needs Node >= 22.14.0 (Node-API >= 10).\n");
+  process.exit(2);
+}
+
 // ghostrun.ts
 var import_playwright = require("playwright");
 var import_chalk = __toESM(require("chalk"));
@@ -438,6 +445,146 @@ function dashboardSecurityHeaders(nonce) {
   };
 }
 
+// packages/security/src/run-variables.ts
+var UnresolvedVariableError = class extends Error {
+  constructor(name) {
+    super("Unresolved variable: " + name);
+    this.name = "UnresolvedVariableError";
+  }
+};
+function parseVariableArguments(argv) {
+  const out = /* @__PURE__ */ Object.create(null);
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== "--var" || argv[i + 1] === void 0) continue;
+    const arg = argv[++i];
+    const eq = arg.indexOf("=");
+    if (eq > 0) out[arg.slice(0, eq)] = arg.slice(eq + 1);
+  }
+  return out;
+}
+function parseEnvVariables(text) {
+  const out = /* @__PURE__ */ Object.create(null);
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq > 0) {
+      const key = trimmed.slice(0, eq).trim();
+      if (/^\w+$/.test(key) && !Object.hasOwn(out, key)) out[key] = trimmed.slice(eq + 1).trim();
+    }
+  }
+  return out;
+}
+function mergeRunVariables(...sources) {
+  const out = /* @__PURE__ */ Object.create(null);
+  for (const source of sources) {
+    for (const [key, val] of Object.entries(source || {})) {
+      if (typeof val === "string") out[key] = val;
+    }
+  }
+  return out;
+}
+function interpolateVariables(value, vars) {
+  const replace = (text, active) => text.replace(/\{\{([^{}\r\n]*)\}\}/g, (_, rawName) => {
+    const name = rawName.trim();
+    if (!/^[A-Za-z0-9_.-]+$/.test(name)) throw new UnresolvedVariableError("<invalid placeholder>");
+    if (!Object.hasOwn(vars, name) || vars[name] === void 0 || active.has(name) || active.size >= 32) throw new UnresolvedVariableError(name);
+    return replace(vars[name], /* @__PURE__ */ new Set([...active, name]));
+  });
+  return replace(value, /* @__PURE__ */ new Set());
+}
+function interpolateDeep(value, vars) {
+  if (typeof value === "string") return interpolateVariables(value, vars);
+  if (Array.isArray(value)) return value.map((item) => interpolateDeep(item, vars));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, val]) => [interpolateVariables(key, vars), interpolateDeep(val, vars)]));
+  }
+  return value;
+}
+function isSensitiveVariable(name) {
+  return /password|passwd|(?:^|[_-])pwd(?:$|[_-])|(?:^|[_-])pass(?:$|[_-])|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|credential|authorization|bearer|cookie|(?:^|[_-])otp(?:$|[_-])|testotp|otpcode|magiclink|email|(?:database|postgres|mysql|db)[_-]?url|connection[_-]?string/i.test(name);
+}
+var VariableRedactor = class {
+  secrets = /* @__PURE__ */ new Set();
+  remember(value) {
+    if (typeof value === "string" && value) this.secrets.add(value);
+  }
+  rememberVariables(variables, minLength = 1) {
+    for (const [key, value] of Object.entries(variables)) if (value.length >= minLength && (isSensitiveVariable(key) || /[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|eyJ[a-zA-Z0-9_-]*\.eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]+/i.test(value))) this.remember(value);
+  }
+  rememberReferences(value, variables) {
+    const visited = /* @__PURE__ */ new Set();
+    const visit = (item) => {
+      if (typeof item === "string") {
+        for (const match of item.matchAll(/\{\{([A-Za-z0-9_.-]+)\}\}/g)) {
+          const name = match[1];
+          if (!Object.hasOwn(variables, name) || visited.has(name)) continue;
+          visited.add(name);
+          if (isSensitiveVariable(name)) {
+            this.remember(variables[name]);
+            try {
+              this.remember(interpolateVariables(match[0], variables));
+            } catch {
+            }
+          }
+          visit(variables[name]);
+        }
+      } else if (Array.isArray(item)) for (const element of item) visit(element);
+      else if (item && typeof item === "object") for (const [key, val] of Object.entries(item)) {
+        visit(key);
+        visit(val);
+      }
+    };
+    visit(value);
+  }
+  // Capture newly extracted secret values even before response evidence is written.
+  rememberSensitiveFields(value) {
+    if (Array.isArray(value)) {
+      for (const entry of value) this.rememberSensitiveFields(entry);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    for (const [key, val] of Object.entries(value)) {
+      if (isSensitiveVariable(key)) this.remember(val);
+      this.rememberSensitiveFields(val);
+    }
+  }
+  mask(value) {
+    const variants = /* @__PURE__ */ new Set();
+    for (const secret of this.secrets) {
+      variants.add(secret);
+      variants.add(JSON.stringify(secret).slice(1, -1));
+      try {
+        variants.add(encodeURIComponent(secret));
+      } catch {
+      }
+    }
+    const escaped = [...variants].filter(Boolean).sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return escaped.length ? value.replace(new RegExp(escaped.join("|"), "g"), "[REDACTED]") : value;
+  }
+};
+function graphNeedsPrivateEvidence(nodes, vars = {}) {
+  const redactor = new VariableRedactor();
+  redactor.rememberVariables(vars, 4);
+  redactor.rememberReferences(nodes, vars);
+  const inspect = (value) => {
+    if (typeof value === "string") {
+      return [...value.matchAll(/\{\{([A-Za-z0-9_.-]+)\}\}/g)].some((match) => {
+        if (isSensitiveVariable(match[1])) return true;
+        if (!Object.hasOwn(vars, match[1])) return false;
+        const raw = vars[match[1]];
+        return redactor.mask(raw) !== raw || [...raw.matchAll(/\{\{([A-Za-z0-9_.-]+)\}\}/g)].some((inner) => isSensitiveVariable(inner[1]));
+      }) || /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(value) || /eyJ[a-zA-Z0-9_-]*\.eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]+/.test(value) || value.startsWith("$.") && isSensitiveVariable(value);
+    }
+    if (Array.isArray(value)) return value.some(inspect);
+    if (value && typeof value === "object") return Object.entries(value).some(([key, val]) => isSensitiveVariable(key) || inspect(val));
+    return false;
+  };
+  return nodes.some(
+    (node) => inspect(node) || ["extract", "extract:json", "email:wait", "email:extract-link", "email:extract-otp", "email:click-link", "webhook:wait", "db:query"].includes(String(node.action)) || node.action === "http:request" && !!node.extract || isSensitiveVariable(String(node.variable || "")) || ["fill", "type"].includes(String(node.action)) && isSensitiveVariable(String(node.label || "") + " " + String(node.selector || ""))
+  );
+}
+
 // packages/security/src/page-script-policy.ts
 function assertPageScriptAllowed(enabled, script) {
   if (!enabled) {
@@ -446,11 +593,303 @@ function assertPageScriptAllowed(enabled, script) {
   if (typeof script !== "string" || !script.trim()) throw new Error("eval: value must be a JavaScript expression or body");
 }
 
+// mysql-readonly.ts
+var import_node_crypto2 = require("node:crypto");
+var import_node_net = require("node:net");
+var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+var import_aws_ssl_profiles = __toESM(require("aws-ssl-profiles"));
+var MysqlConfigError = class extends Error {
+  exitCode = 2;
+};
+var VALID_ENV = /^[A-Z][A-Z0-9_]{0,127}$/;
+var ACCEPTED_PARENS = /* @__PURE__ */ new Set([
+  "SELECT",
+  "IN",
+  "NOT",
+  "EXISTS",
+  "AND",
+  "OR",
+  "WHERE",
+  "HAVING",
+  "ON",
+  "WHEN",
+  "THEN",
+  "ELSE",
+  "FROM",
+  "JOIN",
+  "AS",
+  "COUNT",
+  "SUM",
+  "MIN",
+  "MAX",
+  "AVG",
+  "COALESCE",
+  "NULLIF",
+  "CAST",
+  "ABS",
+  "ROUND",
+  "LOWER",
+  "UPPER",
+  "LENGTH",
+  "CHAR_LENGTH"
+]);
+function validateMysqlSelect(sql, params) {
+  if (typeof sql !== "string" || !sql.length || sql.length > 16384 || !/^\s*SELECT\b/i.test(sql) || /[^\x09\x0a\x0d\x20-\x7e]/.test(sql) || /[;@'"\\{}]|\/\*|\*\/|--|#|:=/.test(sql) || /\b(?:INTO|FOR|LOCK|CALL|PROCEDURE|OUTFILE|DUMPFILE|UNION)\b/i.test(sql)) {
+    throw new Error("MySQL fixture steps accept one read-only SELECT with bound parameters");
+  }
+  for (const match of sql.matchAll(/([\w.$`]+)\s*\(/g)) {
+    if (!ACCEPTED_PARENS.has(match[1].toUpperCase())) throw new Error("Unsupported MySQL fixture SELECT syntax");
+  }
+  if (!Array.isArray(params) || params.length > 100 || params.some((v) => v !== null && typeof v !== "boolean" && !(typeof v === "string" && v.length <= 16384) && !(typeof v === "number" && Number.isFinite(v)))) {
+    throw new Error("Invalid MySQL fixture parameters");
+  }
+}
+function parseMysqlFixtureUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "mysql:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || !url.username || !url.password || !/^\/[A-Za-z0-9_]+$/.test(url.pathname) || url.search || url.hash) throw new Error();
+    const port = Number(url.port || 3306);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
+    return {
+      host: url.hostname === "[::1]" ? "::1" : url.hostname,
+      port,
+      user: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+      database: url.pathname.slice(1)
+    };
+  } catch {
+    throw new Error("Expected an explicit loopback MySQL fixture connection URL");
+  }
+}
+function validDnsHost(host) {
+  return host.length <= 253 && host.includes(".") && host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) && /[a-z]/.test(host.split(".").at(-1) || "");
+}
+function canonicalHost(host) {
+  const name = host.toLowerCase();
+  return name.startsWith("[") && name.endsWith("]") ? name.slice(1, -1) : name;
+}
+function parseMysqlTlsUrl(value) {
+  try {
+    const url = new URL(value);
+    const host = canonicalHost(url.hostname);
+    if (url.protocol !== "mysql:" || !url.username || !url.password || !/^\/[A-Za-z0-9_]+$/.test(url.pathname) || url.search || url.hash || !(0, import_node_net.isIP)(host) && !validDnsHost(host)) throw new Error();
+    const port = Number(url.port || 3306);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
+    return { host, port, user: decodeURIComponent(url.username), password: decodeURIComponent(url.password), database: url.pathname.slice(1) };
+  } catch {
+    throw new MysqlConfigError("MySQL TLS requires a credentialed mysql URL with a certificate hostname and no URL options");
+  }
+}
+function assertRemoteMysqlPolicy(host, access) {
+  if (access.allowRemoteMysql !== true) throw new MysqlConfigError("Remote MySQL requires project policies.allowRemoteMysql=true");
+  if (!Array.isArray(access.allowedHosts) || !access.allowedHosts.length || access.allowedHosts.length > 100 || access.allowedHosts.some((value) => typeof value !== "string" || value.trim() !== value || !(0, import_node_net.isIP)(canonicalHost(value)) && !validDnsHost(canonicalHost(value)))) {
+    throw new MysqlConfigError("Remote MySQL requires exact profile.services.mysql.allowedHosts entries; wildcards are not allowed");
+  }
+  if (!access.allowedHosts.some((value) => canonicalHost(value) === host)) throw new MysqlConfigError("Remote MySQL host is not allowlisted");
+  if ((0, import_node_net.isIP)(host)) throw new MysqlConfigError("Remote MySQL IP certificate identity is not supported; use an allowlisted DNS certificate hostname");
+}
+function parseMysqlTrustedCa(value) {
+  try {
+    if (!value || Buffer.byteLength(value) > 262144) throw new Error();
+    const certificates = value.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g);
+    if (!certificates?.length || value.replace(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g, "").trim()) throw new Error();
+    for (const pem of certificates) {
+      const certificate = new import_node_crypto2.X509Certificate(pem);
+      if (!certificate.ca) throw new Error();
+    }
+    return certificates;
+  } catch {
+    throw new MysqlConfigError("MySQL TLS requires an independently trusted PEM CA certificate bundle");
+  }
+}
+function parseMysqlFixtureServerKey(value) {
+  try {
+    if (!value || value.length > 8192 || !value.trim().startsWith("-----BEGIN PUBLIC KEY-----")) throw new Error();
+    const key = (0, import_node_crypto2.createPublicKey)(value);
+    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) throw new Error();
+    return key;
+  } catch {
+    throw new Error("A trusted MySQL fixture RSA public key is required");
+  }
+}
+function resolveCa(access) {
+  if (access.tlsCa === void 0) return { source: "system" };
+  if (access.tlsCa === "amazon-rds") return { source: "amazon-rds", ca: [...import_aws_ssl_profiles.default.ca] };
+  if (typeof access.tlsCa !== "string" || !access.tlsCa.trim() || access.tlsCa.includes("\0")) {
+    throw new MysqlConfigError("Invalid MySQL TLS CA source");
+  }
+  try {
+    const file = (0, import_node_path.resolve)(access.projectRoot || process.cwd(), access.tlsCa);
+    const info2 = (0, import_node_fs.statSync)(file);
+    if (!info2.isFile() || info2.size > 262144 || info2.size === 0) throw new Error();
+    return { source: "file", ca: parseMysqlTrustedCa((0, import_node_fs.readFileSync)(file, "utf8")) };
+  } catch {
+    throw new MysqlConfigError("Missing or invalid trusted MySQL TLS PEM CA file");
+  }
+}
+function validateMysqlExecutionTime(value) {
+  if (value === void 0) return 5e3;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 6e4) {
+    throw new MysqlConfigError("MySQL maxExecutionTimeMs must be an integer from 1 to 60000");
+  }
+  return value;
+}
+function isReadOnlyMysqlGrantSet(rows) {
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > 1e3) return false;
+  return rows.every((row) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+    const values = Object.values(row);
+    if (values.length !== 1 || typeof values[0] !== "string") return false;
+    const grant = values[0];
+    return /^GRANT\s+(?:USAGE|SELECT(?:\s*\([^)]*\))?)\s+ON\s+.+?\s+TO\s+.+$/i.test(grant) && !/\bWITH\s+(?:GRANT|ADMIN)\s+OPTION\b|[\r\n;]/i.test(grant);
+  });
+}
+function isMysqlLoopbackUrl(value) {
+  try {
+    const url = new URL(value || "");
+    return url.protocol === "mysql:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+function prepareMysqlConnection(connectionSecret, access = {}) {
+  if (!VALID_ENV.test(connectionSecret)) throw new MysqlConfigError("Invalid MySQL fixture secret reference");
+  const value = process.env[connectionSecret];
+  if (!value) throw new MysqlConfigError("MySQL fixture connection secret is not set");
+  const loopback = isMysqlLoopbackUrl(value);
+  const config = loopback ? parseMysqlFixtureUrl(value) : parseMysqlTlsUrl(value);
+  const common = {
+    ...config,
+    connectTimeout: 5e3,
+    multipleStatements: false,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    allowPublicKeyRetrieval: false
+  };
+  if (!loopback) {
+    assertRemoteMysqlPolicy(config.host, access);
+    if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") throw new MysqlConfigError("Refusing globally disabled TLS verification");
+    const ca = resolveCa(access);
+    const maxExecutionTimeMs = validateMysqlExecutionTime(access.maxExecutionTimeMs);
+    return { config: { ...common, ssl: {
+      ...ca.ca ? { ca: ca.ca } : {},
+      rejectUnauthorized: true,
+      verifyIdentity: true,
+      minVersion: "TLSv1.2",
+      maxVersion: "TLSv1.3"
+    } }, tlsRequired: true, caSource: ca.source, maxExecutionTimeMs };
+  }
+  const serverPublicKey = parseMysqlFixtureServerKey(process.env[connectionSecret + "_SERVER_PUBLIC_KEY"]);
+  return { config: { ...common, serverPublicKey }, tlsRequired: false, caSource: null, maxExecutionTimeMs: 5e3 };
+}
+async function verifyTlsSession(connection) {
+  const [status] = await connection.query("SHOW SESSION STATUS WHERE Variable_name IN ('Ssl_cipher', 'Ssl_version')");
+  if (!Array.isArray(status)) throw new Error("MYSQL_TLS_NOT_VERIFIED");
+  const values = new Map(status.map((row) => [row.Variable_name, row.Value]));
+  if (!values.get("Ssl_cipher") || !["TLSv1.2", "TLSv1.3"].includes(values.get("Ssl_version") || "")) throw new Error("MYSQL_TLS_NOT_VERIFIED");
+}
+async function verifyReadonlyGrants(connection) {
+  const [grants] = await connection.query("SHOW GRANTS FOR CURRENT_USER()");
+  if (!isReadOnlyMysqlGrantSet(grants)) throw Object.assign(new Error("MYSQL_NOT_READ_ONLY"), { code: "MYSQL_NOT_READ_ONLY" });
+}
+async function inspectMysqlRemote(connectionSecret, access) {
+  const result = { remote: true, allowed: false, caSource: null, tlsVerified: false, readonlyVerified: false, configError: false, refusedPrivileges: false };
+  let prepared;
+  try {
+    prepared = prepareMysqlConnection(connectionSecret, access);
+  } catch {
+    return { ...result, configError: true };
+  }
+  if (!prepared.tlsRequired) return { ...result, remote: false };
+  result.allowed = true;
+  result.caSource = prepared.caSource;
+  let connection;
+  let timer;
+  try {
+    const { createConnection } = await import("mysql2/promise");
+    connection = await createConnection(prepared.config);
+    timer = setTimeout(() => connection?.destroy(), 5e3);
+    await verifyTlsSession(connection);
+    result.tlsVerified = true;
+    await verifyReadonlyGrants(connection);
+    result.readonlyVerified = true;
+  } catch (error) {
+    result.refusedPrivileges = !!error && typeof error === "object" && "code" in error && error.code === "MYSQL_NOT_READ_ONLY";
+  } finally {
+    if (timer) clearTimeout(timer);
+    connection?.destroy();
+  }
+  return result;
+}
+async function runMysqlReadOnlyQuery(connectionSecret, sql, params, access = {}) {
+  validateMysqlSelect(sql, params);
+  const prepared = prepareMysqlConnection(connectionSecret, access);
+  let phase = "driver";
+  try {
+    const { createConnection } = await import("mysql2/promise");
+    phase = "connect";
+    const connection = await createConnection(prepared.config);
+    const deadline = setTimeout(() => connection.destroy(), prepared.tlsRequired ? Math.max(5e3, prepared.maxExecutionTimeMs + 2e3) : 5e3);
+    try {
+      if (prepared.tlsRequired) {
+        phase = "tls-session";
+        await verifyTlsSession(connection);
+        phase = "grants";
+        await verifyReadonlyGrants(connection);
+        phase = "configure";
+        await connection.query("SET SESSION TRANSACTION READ ONLY");
+        await connection.query("SET SESSION max_execution_time = ?", [prepared.maxExecutionTimeMs]);
+      }
+      phase = "configure";
+      await connection.query("SET SESSION sql_select_limit = 1000");
+      phase = "transaction";
+      await connection.query("START TRANSACTION READ ONLY");
+      phase = "execute";
+      const [rows] = await connection.execute(sql, params);
+      phase = "result";
+      if (!Array.isArray(rows) || rows.length > 1e3 || rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))) throw new Error();
+      if (Buffer.byteLength(JSON.stringify(rows), "utf8") > 262144) throw new Error();
+      return rows;
+    } finally {
+      clearTimeout(deadline);
+      connection.destroy();
+    }
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : void 0;
+    if (phase === "grants") throw new Error("MYSQL_NOT_READ_ONLY");
+    const known = /* @__PURE__ */ new Set([
+      "ER_ACCESS_DENIED_ERROR",
+      "ER_DBACCESS_DENIED_ERROR",
+      "ER_NOT_SUPPORTED_AUTH_MODE",
+      "ER_UNKNOWN_SYSTEM_VARIABLE",
+      "ER_PARSE_ERROR",
+      "ER_TABLEACCESS_DENIED_ERROR",
+      "ER_SPECIFIC_ACCESS_DENIED_ERROR",
+      "ER_WRONG_ARGUMENTS",
+      "ER_NOT_SUPPORTED_YET",
+      "ER_BAD_DB_ERROR",
+      "ECONNREFUSED",
+      "ETIMEDOUT",
+      "PROTOCOL_CONNECTION_LOST",
+      "ER_NO_SUCH_TABLE",
+      "ER_BAD_FIELD_ERROR",
+      "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED",
+      "HANDSHAKE_NO_SSL_SUPPORT",
+      "HANDSHAKE_SSL_ERROR",
+      "ER_SECURE_TRANSPORT_REQUIRED"
+    ]);
+    const suffix = typeof code === "string" && known.has(code) ? ": " + code : "";
+    throw new Error("MySQL fixture read-only query failed (" + phase + suffix + ")");
+  }
+}
+
 // packages/database/src/manager.ts
 var fs = __toESM(require("fs"));
 var path = __toESM(require("path"));
 var import_better_sqlite3 = __toESM(require("better-sqlite3"));
 var import_crypto = require("crypto");
+var import_node_util = require("node:util");
 var HOME_DIR = process.env.HOME || process.env.USERPROFILE || ".";
 var DATA_PATH = path.join(HOME_DIR, ".ghostrun");
 var DEFAULT_DB_PATH = path.join(DATA_PATH, "data", "ghostrun.db");
@@ -604,13 +1043,13 @@ var DatabaseManager = class _DatabaseManager {
     `);
   }
   // ---- Flows ----
-  createFlow(data) {
-    const id = (0, import_crypto.randomUUID)();
+  createFlow(data, syncToDisk = true) {
+    const id = data.id ?? (0, import_crypto.randomUUID)();
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const createdBy = data.createdBy || "human";
     this.db.prepare(`INSERT INTO flows (id, name, description, app_url, graph, created_at, updated_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, data.name, data.description || null, data.appUrl || null, JSON.stringify(data.graph || {}), now, now, createdBy);
     const flow = this.getFlow(id);
-    this.flowSyncHook?.("create", flow);
+    if (syncToDisk) this.flowSyncHook?.("create", flow);
     return flow;
   }
   verifyFlow(id) {
@@ -620,22 +1059,90 @@ var DatabaseManager = class _DatabaseManager {
     const r = this.db.prepare("SELECT * FROM flows WHERE id = ?").get(id);
     return r ? this.mapFlow(r) : null;
   }
+  ambiguousFlow(query, rows) {
+    const choices = rows.map((r) => `${r.id} (${r.name})`).sort().join(", ");
+    throw new Error(`Ambiguous flow "${query}". Use a full flow ID: ${choices}`);
+  }
   findFlowByPartialId(q) {
-    const rows = this.db.prepare("SELECT * FROM flows WHERE id LIKE ?").all(q + "%");
+    if (!q) return null;
+    const exact = this.getFlow(q);
+    if (exact) return exact;
+    const rows = this.db.prepare("SELECT * FROM flows WHERE substr(id, 1, length(?)) = ?").all(q, q);
+    if (rows.length > 1) this.ambiguousFlow(q, rows.map((r) => this.mapFlow(r)));
     return rows.length === 1 ? this.mapFlow(rows[0]) : null;
   }
+  findFlowsByExactName(name) {
+    const lower = name.trim().toLowerCase();
+    return this.listFlows().filter((flow) => flow.name.trim().toLowerCase() === lower);
+  }
   findFlowByName(name) {
-    const lower = name.toLowerCase();
-    const rows = this.db.prepare("SELECT * FROM flows WHERE LOWER(name) LIKE ?").all(`%${lower}%`);
-    if (rows.length === 0) return null;
-    const exact = rows.find((r) => r.name.toLowerCase() === lower);
-    if (exact) return this.mapFlow(exact);
-    return rows.length === 1 ? this.mapFlow(rows[0]) : null;
+    const lower = name.trim().toLowerCase();
+    if (!lower) return null;
+    const exact = this.findFlowsByExactName(name);
+    if (exact.length > 1) this.ambiguousFlow(name, exact);
+    if (exact.length === 1) return exact[0];
+    const rows = this.listFlows().filter((flow) => flow.name.toLowerCase().includes(lower));
+    if (rows.length > 1) this.ambiguousFlow(name, rows);
+    return rows.length === 1 ? rows[0] : null;
+  }
+  resolveFlow(query) {
+    const exactId = this.getFlow(query);
+    if (exactId) return exactId;
+    const exactNames = this.findFlowsByExactName(query);
+    if (exactNames.length > 1) this.ambiguousFlow(query, exactNames);
+    if (exactNames.length === 1) return exactNames[0];
+    return this.findFlowByPartialId(query) || this.findFlowByName(query);
+  }
+  // A normal import updates the one exact name only; an intentional copy
+  // always uses a new UUID. Save replaced content transactionally with the
+  // row, so neither history nor existing suite/run foreign keys are lost.
+  importFlow(data, asNew, persist) {
+    return this.db.transaction(() => {
+      const matches = asNew ? [] : this.findFlowsByExactName(data.name);
+      if (matches.length > 1) this.ambiguousFlow(data.name, matches);
+      const existing = matches[0];
+      if (!existing) {
+        const flow2 = this.createFlow(data, false);
+        persist?.(flow2, false);
+        return { flow: flow2, outcome: "imported" };
+      }
+      const description = data.description === void 0 ? existing.description : data.description;
+      const appUrl = data.appUrl === void 0 ? existing.appUrl : data.appUrl;
+      if (existing.name === data.name && existing.description === description && existing.appUrl === appUrl && (0, import_node_util.isDeepStrictEqual)(JSON.parse(existing.graph), data.graph)) {
+        persist?.(existing, true);
+        return { flow: existing, outcome: "unchanged" };
+      }
+      this.recordFlowImportHistory(existing.id);
+      const flow = this.updateFlow(existing.id, { name: data.name, description, appUrl, graph: data.graph }, false);
+      this.db.prepare("UPDATE flows SET verified = 0 WHERE id = ?").run(flow.id);
+      const updated = this.getFlow(flow.id);
+      persist?.(updated, true);
+      return { flow: updated, outcome: "updated" };
+    }).immediate();
+  }
+  recordFlowImportHistory(id) {
+    const oldRow = this.db.prepare("SELECT * FROM flows WHERE id = ?").get(id);
+    this.db.prepare("INSERT INTO flow_import_history (id, flow_id, snapshot, replaced_at) VALUES (?, ?, ?, ?)").run((0, import_crypto.randomUUID)(), id, JSON.stringify(oldRow), (/* @__PURE__ */ new Date()).toISOString());
+  }
+  // Disk edits are imports too. If an explicit import points to an edited
+  // managed file, startup sync may see its new graph first; preserve the
+  // prior DB revision rather than silently replacing it.
+  updateFlowFromDisk(id, data) {
+    return this.db.transaction(() => {
+      const previous = this.getFlow(id);
+      if (!previous) return null;
+      const changed = data.name !== void 0 && previous.name !== data.name || data.description !== void 0 && previous.description !== data.description || data.appUrl !== void 0 && previous.appUrl !== data.appUrl || data.graph !== void 0 && !(0, import_node_util.isDeepStrictEqual)(JSON.parse(previous.graph), data.graph);
+      if (!changed) return previous;
+      this.recordFlowImportHistory(id);
+      this.updateFlow(id, data, false);
+      this.db.prepare("UPDATE flows SET verified = 0 WHERE id = ?").run(id);
+      return this.getFlow(id);
+    }).immediate();
   }
   listFlows() {
     return this.db.prepare("SELECT * FROM flows ORDER BY updated_at DESC").all().map((r) => this.mapFlow(r));
   }
-  updateFlow(id, data) {
+  updateFlow(id, data, syncToDisk = true) {
     const updates = [];
     const values = [];
     if (data.name !== void 0) {
@@ -658,7 +1165,7 @@ var DatabaseManager = class _DatabaseManager {
     values.push(id);
     this.db.prepare(`UPDATE flows SET ${updates.join(", ")} WHERE id = ?`).run(...values);
     const flow = this.getFlow(id);
-    if (flow) this.flowSyncHook?.("update", flow);
+    if (flow && syncToDisk) this.flowSyncHook?.("update", flow);
     return flow;
   }
   deleteFlow(id) {
@@ -879,6 +1386,12 @@ var DatabaseManager = class _DatabaseManager {
       pages_count INTEGER NOT NULL DEFAULT 0, result_path TEXT, run_id TEXT,
       step_number INTEGER, explore_report_id TEXT, error_message TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')), completed_at TEXT
+    )`,
+    // v9: preserve previous content of explicitly re-imported flows.
+    `CREATE TABLE IF NOT EXISTS flow_import_history (
+      id TEXT PRIMARY KEY, flow_id TEXT NOT NULL, snapshot TEXT NOT NULL,
+      replaced_at TEXT NOT NULL,
+      FOREIGN KEY (flow_id) REFERENCES flows(id) ON DELETE CASCADE
     )`
     // --- add new migrations below this line ---
   ];
@@ -1537,7 +2050,22 @@ function flowFilePath(flow, kind = "browser") {
   const dir = kind === "api" ? paths.flowsApi : kind === "generated" ? paths.flowsGenerated : paths.flowsBrowser;
   return path2.join(dir, `${flowSlug(flow.name)}-${flow.id.slice(0, 8)}.flow.json`);
 }
-function writeFlowFile(flow) {
+function readFlowPayload(filePath) {
+  try {
+    if (!fs2.lstatSync(filePath).isFile()) return null;
+    const raw = JSON.parse(fs2.readFileSync(filePath, "utf8"));
+    if (!raw?.flow || typeof raw.flow.name !== "string" || !raw.flow.name.trim() || !raw.flow.graph || typeof raw.flow.graph !== "object" || Array.isArray(raw.flow.graph)) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+function writeFlowPayload(filePath, payload) {
+  const temporary = `${filePath}.${(0, import_crypto3.randomUUID)()}.tmp`;
+  fs2.writeFileSync(temporary, JSON.stringify(payload, null, 2), { flag: "wx", mode: 384 });
+  fs2.renameSync(temporary, filePath);
+}
+function writeFlowFile(flow, adoptLegacy = false) {
   const paths = getProjectPaths();
   ensureProjectDirs(paths);
   let graph;
@@ -1547,7 +2075,25 @@ function writeFlowFile(flow) {
     graph = {};
   }
   const kind = flow.createdBy === "agent" ? "generated" : "browser";
-  const filePath = flowFilePath({ id: flow.id, name: flow.name, createdBy: flow.createdBy }, kind);
+  const files = listFlowFiles();
+  const matching = files.filter((file) => readFlowPayload(file)?.flow.id === flow.id);
+  const legacy = files.filter((file) => {
+    const raw = readFlowPayload(file);
+    return raw && raw.flow.id === void 0 && raw.flow.name.trim().toLowerCase() === flow.name.trim().toLowerCase();
+  });
+  if (matching.length > 1 || adoptLegacy && legacy.length && (matching.length || legacy.length > 1)) {
+    throw new Error(`Multiple disk files for flow ${flow.id}; resolve them before updating.`);
+  }
+  if (adoptLegacy && !matching.length && legacy.length === 1) matching.push(legacy[0]);
+  else if (!matching.length && legacy.length) {
+    throw new Error("Legacy flow file has no ID; re-import its exact name normally before creating a copy.");
+  }
+  let filePath = matching[0] || flowFilePath({ id: flow.id, name: flow.name, createdBy: flow.createdBy }, kind);
+  if (!matching.length && fs2.existsSync(filePath)) {
+    if (!readFlowPayload(filePath)?.flow.id) throw new Error(`Unrecognized existing flow file: ${filePath}`);
+    filePath = path2.join(path2.dirname(filePath), `${flowSlug(flow.name)}-${flow.id}.flow.json`);
+    if (fs2.existsSync(filePath)) throw new Error(`Flow file already exists: ${filePath}`);
+  }
   const payload = {
     version: "1.1.0",
     exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -1560,7 +2106,8 @@ function writeFlowFile(flow) {
       createdBy: flow.createdBy
     }
   };
-  fs2.writeFileSync(filePath, JSON.stringify(payload, null, 2));
+  const previous = matching.length ? readFlowPayload(filePath) : null;
+  if (!previous || JSON.stringify(previous.flow) !== JSON.stringify(payload.flow)) writeFlowPayload(filePath, payload);
   return filePath;
 }
 function deleteFlowFile(flowId, flowName) {
@@ -1583,31 +2130,67 @@ function listFlowFiles() {
   }
   return out;
 }
-function syncFlowsFromDisk(upsert, findByName, update) {
+function syncFlowsFromDisk(create, findById, findExactNames, update) {
   let imported = 0;
   let updated = 0;
   let skipped = 0;
-  for (const filePath of listFlowFiles()) {
+  const files = listFlowFiles().sort().map((filePath) => ({ filePath, raw: readFlowPayload(filePath) }));
+  const byId = /* @__PURE__ */ new Map();
+  const idlessNames = /* @__PURE__ */ new Map();
+  for (const { raw } of files) {
+    if (!raw) continue;
+    const id = raw.flow.id;
+    if (typeof id === "string" && id) byId.set(id, (byId.get(id) || 0) + 1);
+    else if (id === void 0) {
+      const key = raw.flow.name.trim().toLowerCase();
+      idlessNames.set(key, (idlessNames.get(key) || 0) + 1);
+    }
+  }
+  files.sort((a, b) => Number(Boolean(b.raw?.flow.id)) - Number(Boolean(a.raw?.flow.id)));
+  for (const { raw } of files) {
     try {
-      const raw = JSON.parse(fs2.readFileSync(filePath, "utf8"));
-      const f = raw.flow;
-      if (!f?.name || !f.graph) {
+      if (!raw) {
         skipped++;
         continue;
       }
-      const existing = findByName(f.name);
-      if (existing) {
-        update(existing.id, {
-          description: f.description || void 0,
-          appUrl: f.appUrl || void 0,
-          graph: f.graph
-        });
-        updated++;
+      const f = raw.flow;
+      if (f.id !== void 0 && (typeof f.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(f.id) || byId.get(f.id) !== 1)) {
+        skipped++;
+        continue;
+      }
+      let existing = null;
+      if (f.id) {
+        existing = findById(f.id);
       } else {
-        upsert({
+        const matches = findExactNames(f.name);
+        if (idlessNames.get(f.name.trim().toLowerCase()) !== 1 || matches.length > 1 || matches[0] && byId.has(matches[0].id)) {
+          skipped++;
+          continue;
+        }
+        existing = matches[0] ?? null;
+      }
+      if (existing) {
+        const data = {
           name: f.name,
-          description: f.description || void 0,
-          appUrl: f.appUrl || void 0,
+          description: f.description === void 0 ? existing.description : f.description,
+          appUrl: f.appUrl === void 0 ? existing.appUrl : f.appUrl,
+          graph: f.graph
+        };
+        if (existing.name !== data.name || existing.description !== data.description || existing.appUrl !== data.appUrl || existing.graph !== JSON.stringify(data.graph)) {
+          const result = update(existing.id, data);
+          if (!result) {
+            skipped++;
+            continue;
+          }
+          existing = result;
+          updated++;
+        }
+      } else {
+        existing = create({
+          id: f.id,
+          name: f.name,
+          description: f.description,
+          appUrl: f.appUrl,
           graph: f.graph,
           createdBy: f.createdBy
         });
@@ -1799,203 +2382,6 @@ var fs3 = __toESM(require("fs"));
 var path3 = __toESM(require("path"));
 var http = __toESM(require("http"));
 var crypto2 = __toESM(require("crypto"));
-
-// mysql-readonly.ts
-var import_node_crypto2 = require("node:crypto");
-var import_node_net = require("node:net");
-var ACCEPTED_PARENS = /* @__PURE__ */ new Set([
-  "SELECT",
-  "IN",
-  "NOT",
-  "EXISTS",
-  "AND",
-  "OR",
-  "WHERE",
-  "HAVING",
-  "ON",
-  "WHEN",
-  "THEN",
-  "ELSE",
-  "FROM",
-  "JOIN",
-  "AS",
-  "COUNT",
-  "SUM",
-  "MIN",
-  "MAX",
-  "AVG",
-  "COALESCE",
-  "NULLIF",
-  "CAST",
-  "ABS",
-  "ROUND",
-  "LOWER",
-  "UPPER",
-  "LENGTH",
-  "CHAR_LENGTH"
-]);
-function validateMysqlSelect(sql, params) {
-  if (typeof sql !== "string" || !sql.length || sql.length > 16384 || !/^\s*SELECT\b/i.test(sql) || /[^\x09\x0a\x0d\x20-\x7e]/.test(sql) || /[;@'"\\{}]|\/\*|\*\/|--|#|:=/.test(sql) || /\b(?:INTO|FOR|LOCK|CALL|PROCEDURE|OUTFILE|DUMPFILE|UNION)\b/i.test(sql)) {
-    throw new Error("MySQL fixture steps accept one read-only SELECT with bound parameters");
-  }
-  for (const match of sql.matchAll(/([\w.$`]+)\s*\(/g)) {
-    if (!ACCEPTED_PARENS.has(match[1].toUpperCase())) throw new Error("Unsupported MySQL fixture SELECT syntax");
-  }
-  if (!Array.isArray(params) || params.length > 100 || params.some((v) => v !== null && typeof v !== "boolean" && !(typeof v === "string" && v.length <= 16384) && !(typeof v === "number" && Number.isFinite(v)))) {
-    throw new Error("Invalid MySQL fixture parameters");
-  }
-}
-function parseMysqlFixtureUrl(value) {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "mysql:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || !url.username || !url.password || !/^\/[A-Za-z0-9_]+$/.test(url.pathname) || url.search || url.hash) throw new Error();
-    const port = Number(url.port || 3306);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
-    return {
-      host: url.hostname === "[::1]" ? "::1" : url.hostname,
-      port,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
-      database: url.pathname.slice(1)
-    };
-  } catch {
-    throw new Error("Expected an explicit loopback MySQL fixture connection URL");
-  }
-}
-var VALID_ENV = /^[A-Z][A-Z0-9_]{0,127}$/;
-function validateMysqlTlsConfig(value) {
-  if (value === void 0) return void 0;
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid MySQL TLS configuration");
-  const config = value;
-  if (Object.keys(config).length !== 2 || config.mode !== "verify-identity" || typeof config.caSecret !== "string" || !VALID_ENV.test(config.caSecret)) {
-    throw new Error("MySQL TLS requires mode verify-identity and a trusted CA environment reference");
-  }
-  return { mode: "verify-identity", caSecret: config.caSecret };
-}
-function parseMysqlTlsUrl(value) {
-  try {
-    const url = new URL(value);
-    const host = url.hostname.toLowerCase();
-    if (url.protocol !== "mysql:" || !url.username || !url.password || !/^\/[A-Za-z0-9_]+$/.test(url.pathname) || url.search || url.hash || (0, import_node_net.isIP)(host) || host.length > 253 || !host.includes(".") || !host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) || !/[a-z]/.test(host.split(".").at(-1) || "")) throw new Error();
-    const port = Number(url.port || 3306);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
-    return { host, port, user: decodeURIComponent(url.username), password: decodeURIComponent(url.password), database: url.pathname.slice(1) };
-  } catch {
-    throw new Error("MySQL TLS requires a credentialed mysql URL with a DNS certificate hostname and no URL options");
-  }
-}
-function parseMysqlTrustedCa(value) {
-  try {
-    if (!value || Buffer.byteLength(value) > 262144) throw new Error();
-    const certificates = value.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g);
-    if (!certificates?.length || value.replace(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g, "").trim()) throw new Error();
-    for (const pem of certificates) {
-      const certificate = new import_node_crypto2.X509Certificate(pem);
-      if (!certificate.ca) throw new Error();
-    }
-    return certificates;
-  } catch {
-    throw new Error("MySQL TLS requires an independently trusted PEM CA certificate bundle");
-  }
-}
-function parseMysqlFixtureServerKey(value) {
-  try {
-    if (!value || value.length > 8192 || !value.trim().startsWith("-----BEGIN PUBLIC KEY-----")) throw new Error();
-    const key = (0, import_node_crypto2.createPublicKey)(value);
-    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) throw new Error();
-    return key;
-  } catch {
-    throw new Error("A trusted MySQL fixture RSA public key is required");
-  }
-}
-function prepareMysqlConnection(connectionSecret, tlsValue) {
-  const tls = validateMysqlTlsConfig(tlsValue);
-  if (!VALID_ENV.test(connectionSecret)) throw new Error("Invalid MySQL fixture secret reference");
-  const value = process.env[connectionSecret];
-  if (!value) throw new Error("MySQL fixture connection secret is not set");
-  const config = tls ? parseMysqlTlsUrl(value) : parseMysqlFixtureUrl(value);
-  const common = {
-    ...config,
-    connectTimeout: 5e3,
-    multipleStatements: false,
-    supportBigNumbers: true,
-    bigNumberStrings: true,
-    allowPublicKeyRetrieval: false
-  };
-  if (tls) {
-    if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") throw new Error("Refusing globally disabled TLS verification");
-    const ca = parseMysqlTrustedCa(process.env[tls.caSecret]);
-    return { config: { ...common, ssl: {
-      ca,
-      rejectUnauthorized: true,
-      verifyIdentity: true,
-      minVersion: "TLSv1.2",
-      maxVersion: "TLSv1.3"
-    } }, tlsRequired: true };
-  }
-  const serverPublicKey = parseMysqlFixtureServerKey(process.env[connectionSecret + "_SERVER_PUBLIC_KEY"]);
-  return { config: { ...common, serverPublicKey }, tlsRequired: false };
-}
-async function runMysqlReadOnlyQuery(connectionSecret, sql, params, tls) {
-  validateMysqlSelect(sql, params);
-  const prepared = prepareMysqlConnection(connectionSecret, tls);
-  let phase = "driver";
-  try {
-    const { createConnection } = await import("mysql2/promise");
-    phase = "connect";
-    const connection = await createConnection(prepared.config);
-    const deadline = setTimeout(() => connection.destroy(), 5e3);
-    try {
-      if (prepared.tlsRequired) {
-        phase = "tls-session";
-        const [status] = await connection.query("SHOW SESSION STATUS WHERE Variable_name IN ('Ssl_cipher', 'Ssl_version')");
-        if (!Array.isArray(status)) throw new Error();
-        const values = new Map(status.map((row) => [row.Variable_name, row.Value]));
-        if (!values.get("Ssl_cipher") || !["TLSv1.2", "TLSv1.3"].includes(values.get("Ssl_version") || "")) throw new Error();
-      }
-      phase = "configure";
-      await connection.query("SET SESSION sql_select_limit = 1000");
-      phase = "transaction";
-      await connection.query("START TRANSACTION READ ONLY");
-      phase = "execute";
-      const [rows] = await connection.execute(sql, params);
-      phase = "result";
-      if (!Array.isArray(rows) || rows.length > 1e3 || rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))) throw new Error();
-      if (Buffer.byteLength(JSON.stringify(rows), "utf8") > 262144) throw new Error();
-      return rows;
-    } finally {
-      clearTimeout(deadline);
-      connection.destroy();
-    }
-  } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? error.code : void 0;
-    const known = /* @__PURE__ */ new Set([
-      "ER_ACCESS_DENIED_ERROR",
-      "ER_DBACCESS_DENIED_ERROR",
-      "ER_NOT_SUPPORTED_AUTH_MODE",
-      "ER_UNKNOWN_SYSTEM_VARIABLE",
-      "ER_PARSE_ERROR",
-      "ER_TABLEACCESS_DENIED_ERROR",
-      "ER_SPECIFIC_ACCESS_DENIED_ERROR",
-      "ER_WRONG_ARGUMENTS",
-      "ER_NOT_SUPPORTED_YET",
-      "ER_BAD_DB_ERROR",
-      "ECONNREFUSED",
-      "ETIMEDOUT",
-      "PROTOCOL_CONNECTION_LOST",
-      "ER_NO_SUCH_TABLE",
-      "ER_BAD_FIELD_ERROR",
-      "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED",
-      "HANDSHAKE_NO_SSL_SUPPORT",
-      "HANDSHAKE_SSL_ERROR",
-      "ER_SECURE_TRANSPORT_REQUIRED"
-    ]);
-    const suffix = typeof code === "string" && known.has(code) ? ": " + code : "";
-    throw new Error("MySQL fixture read-only query failed (" + phase + suffix + ")");
-  }
-}
-
-// service-bridge.ts
 function resolveDbService(services, requested) {
   if (requested !== void 0 && requested !== "postgres" && requested !== "mysql") throw new Error("Invalid databaseEngine");
   if (requested === void 0 && services?.postgres?.connectionSecret && services?.mysql?.connectionSecret) {
@@ -2004,8 +2390,7 @@ function resolveDbService(services, requested) {
   const engine = requested ?? (services?.mysql?.connectionSecret ? "mysql" : "postgres");
   const connectionSecret = services?.[engine]?.connectionSecret;
   if (!connectionSecret) throw new Error("Missing profile.services." + engine + ".connectionSecret");
-  const mysqlTls = engine === "mysql" ? validateMysqlTlsConfig(services?.mysql?.tls) : void 0;
-  return mysqlTls ? { engine, connectionSecret, mysqlTls } : { engine, connectionSecret };
+  return { engine, connectionSecret };
 }
 var hookServer = null;
 function isEmailBridgeEnabled(services) {
@@ -2123,9 +2508,9 @@ async function waitForWebhook(services, opts) {
   throw new Error(`webhook:wait timed out after ${timeout}ms for path ${pattern}`);
 }
 function startHookCatcher(port = 8787) {
-  return new Promise((resolve3, reject) => {
+  return new Promise((resolve4, reject) => {
     if (hookServer) {
-      resolve3({ port, url: `http://localhost:${port}` });
+      resolve4({ port, url: `http://localhost:${port}` });
       return;
     }
     const server = http.createServer((req, res) => {
@@ -2154,11 +2539,11 @@ function startHookCatcher(port = 8787) {
     server.on("error", reject);
     server.listen(port, "127.0.0.1", () => {
       hookServer = server;
-      resolve3({ port, url: `http://127.0.0.1:${port}` });
+      resolve4({ port, url: `http://127.0.0.1:${port}` });
     });
   });
 }
-async function runServicesDoctor(services) {
+async function runServicesDoctor(services, mysqlAccess = {}) {
   const results = [];
   if (!services || !isEmailBridgeEnabled(services) && !isWebhookBridgeEnabled(services) && !services.postgres?.connectionSecret && !services.mysql?.connectionSecret) {
     results.push({
@@ -2172,10 +2557,11 @@ async function runServicesDoctor(services) {
     const apiUrl = resolveEmailApiUrl(services);
     try {
       const msgs = await fetchMailpitMessages(apiUrl);
-      results.push({ name: "Mailpit (optional)", ok: true, detail: `${msgs.length} message(s), API ${apiUrl}` });
+      results.push({ name: "Mailpit (optional)", required: false, ok: true, detail: `${msgs.length} message(s), API ${apiUrl}` });
     } catch (e) {
       results.push({
         name: "Mailpit (optional)",
+        required: false,
         ok: false,
         detail: `${e instanceof Error ? e.message : e} \u2014 optional: docker compose -f .ghostrun/services/dev.compose.yml up -d mailpit`
       });
@@ -2185,10 +2571,11 @@ async function runServicesDoctor(services) {
     const hookPort = 8787;
     try {
       const res = await fetch(`http://127.0.0.1:${hookPort}/hooks/health`, { signal: AbortSignal.timeout(2e3) });
-      results.push({ name: "Hook catcher (optional)", ok: res.ok, detail: `http://127.0.0.1:${hookPort}` });
+      results.push({ name: "Hook catcher (optional)", required: false, ok: res.ok, detail: `http://127.0.0.1:${hookPort}` });
     } catch {
       results.push({
         name: "Hook catcher (optional)",
+        required: false,
         ok: false,
         detail: "Not running \u2014 ghostrun services hook --daemon (optional)"
       });
@@ -2203,11 +2590,17 @@ async function runServicesDoctor(services) {
     });
   }
   if (services?.mysql?.connectionSecret) {
-    try {
-      const prepared = prepareMysqlConnection(services.mysql.connectionSecret, services.mysql.tls);
-      results.push({ name: "MySQL", ok: true, detail: prepared.tlsRequired ? "Verified TLS configuration present (not a live connection check)" : "Local fixture configuration present (not a live connection check)" });
-    } catch {
-      results.push({ name: "MySQL", ok: false, detail: "Missing or invalid MySQL connection/authentication configuration" });
+    const value = process.env[services.mysql.connectionSecret];
+    if (!value || isMysqlLoopbackUrl(value)) {
+      results.push({ name: "MySQL fixture", ok: !!value, detail: value ? "Connection secret env var set" : "Connection secret env var missing" });
+    } else {
+      const state = await inspectMysqlRemote(services.mysql.connectionSecret, mysqlAccess);
+      results.push(
+        { name: "Remote MySQL host allowlisted", ok: state.allowed, detail: state.allowed ? "Exact host and project policy accepted" : "Policy, allowlist or TLS configuration refused" },
+        { name: "Remote MySQL CA source", ok: !!state.caSource, detail: state.caSource || "not validated" },
+        { name: "Remote MySQL TLS", ok: state.tlsVerified, detail: state.tlsVerified ? "on (verified chain, hostname and TLS 1.2/1.3)" : "off or not verified" },
+        { name: "Remote MySQL read-only grants", ok: state.readonlyVerified, detail: state.readonlyVerified ? "SELECT/USAGE only" : state.refusedPrivileges ? "MYSQL_NOT_READ_ONLY" : "not verified" }
+      );
     }
   }
   return results;
@@ -2250,8 +2643,8 @@ async function withPgClient(connectionSecret, fn) {
     await client.end();
   }
 }
-async function runDbQuery(connectionSecret, sql, params = [], engine = "postgres", mysqlTls) {
-  if (engine === "mysql") return runMysqlReadOnlyQuery(connectionSecret, sql, params, mysqlTls);
+async function runDbQuery(connectionSecret, sql, params = [], engine = "postgres", mysqlAccess) {
+  if (engine === "mysql") return runMysqlReadOnlyQuery(connectionSecret, sql, params, mysqlAccess);
   if (engine !== "postgres") throw new Error("Invalid databaseEngine");
   return withPgClient(connectionSecret, async (query) => {
     const result = await query(sql, params);
@@ -2260,7 +2653,7 @@ async function runDbQuery(connectionSecret, sql, params = [], engine = "postgres
 }
 async function assertDbQuery(connectionSecret, sql, expected, opts = {}) {
   const assertType = opts.assertType || "scalar";
-  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine, opts.mysqlTls);
+  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine, opts.mysqlAccess);
   if (opts.engine === "mysql") {
     const matches = assertType === "empty" ? rows.length === 0 : assertType === "count" ? /^\d+$/.test(expected) && rows.length === Number(expected) : assertType === "contains" ? JSON.stringify(rows).includes(expected) : assertType === "scalar" ? rows.length > 0 && String(Object.values(rows[0])[0] ?? "") === expected : false;
     if (!matches) throw new Error("MySQL fixture database assertion failed");
@@ -2444,6 +2837,7 @@ function defaultConfig() {
     policies: {
       allowAutoRepairApply: false,
       allowPageScripts: false,
+      allowRemoteMysql: false,
       allowAiInCi: "summary-only",
       requireApprovalForFlowMutation: true,
       requireApprovalForSecretUse: true,
@@ -2620,8 +3014,8 @@ function deleteProfile(name) {
   return true;
 }
 function getSelectedProfileName(argv = process.argv.slice(2)) {
-  const idx = argv.indexOf("--profile");
-  if (idx !== -1 && argv[idx + 1]) return argv[idx + 1];
+  const selected = parseFlagValue(argv, "--profile");
+  if (selected && !selected.startsWith("-")) return selected;
   return readConfig().activeProfile || null;
 }
 function getSelectedProfile(argv = process.argv.slice(2)) {
@@ -3140,22 +3534,17 @@ function sanitizePII(text) {
 function sanitizeStoredValue(value, label, selector) {
   if (!value) return value;
   const context = `${label || ""} ${selector || ""}`.toLowerCase();
-  if (/(password|passwd|pwd|token|secret|auth)/.test(context)) {
+  if (/(password|passwd|pwd|token|secret|auth|api[_-]?key|credential|otp)/.test(context)) {
     return "[REDACTED]";
   }
   return sanitizePII(value);
 }
 function resolveVarsDeep(value, ctx) {
-  if (typeof value === "string") {
-    return value.replace(/\{\{(\w+)\}\}/g, (_, k) => ctx.variables[k] ?? "");
-  }
-  if (Array.isArray(value)) return value.map((v) => resolveVarsDeep(v, ctx));
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = resolveVarsDeep(v, ctx);
-    return out;
-  }
-  return value;
+  return interpolateDeep(value, ctx.variables);
+}
+function safeEvidence(text, ctx) {
+  ctx?.redactor?.rememberVariables(ctx.variables, 4);
+  return sanitizePII(ctx?.redactor?.mask(text) ?? text);
 }
 function getJsonPath2(obj, path5) {
   const parts = path5.replace(/^\$\.?/, "").split(/\.|\[(\d+)\]/).filter((p) => p !== void 0 && p !== "");
@@ -3197,12 +3586,24 @@ async function executeHttpRequest(node, ctx, runId, stepNumber) {
     body = typeof resolvedBody === "string" ? resolvedBody : JSON.stringify(resolvedBody);
     if (!headers["Content-Type"]) headers["Content-Type"] = "application/json";
   }
+  for (const [key, val] of Object.entries(headers)) {
+    if (isSensitiveVariable(key)) ctx.redactor?.remember(val);
+  }
+  if (auth?.type === "apikey" && auth.key) ctx.redactor?.remember(resolveVarsDeep(auth.key, ctx));
+  if (auth?.type === "basic" && auth.password) ctx.redactor?.remember(resolveVarsDeep(auth.password, ctx));
+  if (auth?.type === "bearer" && auth.token) ctx.redactor?.remember(resolveVarsDeep(auth.token, ctx));
+  if (body) {
+    try {
+      ctx.redactor?.rememberSensitiveFields(JSON.parse(body));
+    } catch {
+    }
+  }
   const start = Date.now();
   let response;
   try {
     response = await fetch(url, { method, headers, body });
   } catch (e) {
-    db.saveApiResponse({ runId, stepNumber, method, url, errorMessage: String(e) });
+    db.saveApiResponse({ runId, stepNumber, method, url: safeEvidence(url, ctx), errorMessage: safeEvidence(String(e), ctx) });
     throw new Error(`HTTP request failed: ${e}`);
   }
   const responseTimeMs = Date.now() - start;
@@ -3229,24 +3630,29 @@ async function executeHttpRequest(node, ctx, runId, stepNumber) {
     url,
     method
   };
+  ctx.redactor?.rememberSensitiveFields(bodyJson);
+  const secretExtract = node.extract;
+  if (secretExtract && bodyJson) for (const [name, jsonPath] of Object.entries(secretExtract)) {
+    if (isSensitiveVariable(name)) ctx.redactor?.remember(getJsonPath2(bodyJson, jsonPath));
+  }
   const sanitizedResponseHeaders = Object.fromEntries(
     Object.entries(responseHeaders).map(([key, value]) => {
       const lowerKey = key.toLowerCase();
-      if (["authorization", "cookie", "set-cookie", "x-api-key", "proxy-authorization"].includes(lowerKey)) {
+      if (isSensitiveVariable(lowerKey)) {
         return [key, "[REDACTED]"];
       }
-      return [key, sanitizePII(value)];
+      return [key, safeEvidence(value, ctx)];
     })
   );
   db.saveApiResponse({
     runId,
     stepNumber,
     method,
-    url,
+    url: safeEvidence(url, ctx),
     statusCode: response.status,
     responseTimeMs,
     responseHeaders: sanitizedResponseHeaders,
-    responseBody: sanitizePII(bodyText.slice(0, 1e4))
+    responseBody: safeEvidence(bodyText, ctx).slice(0, 1e4)
   });
   const extract = node.extract;
   if (extract && bodyJson) {
@@ -3254,7 +3660,8 @@ async function executeHttpRequest(node, ctx, runId, stepNumber) {
       const val = getJsonPath2(bodyJson, jsonPath);
       if (val !== void 0) {
         ctx.variables[varName] = String(val);
-        db.saveRunData(runId, stepNumber, varName, sanitizePII(String(val)));
+        if (isSensitiveVariable(varName)) ctx.redactor?.remember(String(val));
+        db.saveRunData(runId, stepNumber, varName, safeEvidence(String(val), ctx));
       }
     }
   }
@@ -3339,7 +3746,8 @@ function executeSetVariable(node, ctx, runId, stepNumber) {
   const value = resolveVarsDeep(node.value, ctx);
   if (!varName) throw new Error("set:variable requires a variable name");
   ctx.variables[varName] = String(value ?? "");
-  db.saveRunData(runId, stepNumber, varName, sanitizePII(String(value ?? "")));
+  if (isSensitiveVariable(varName)) ctx.redactor?.remember(String(value ?? ""));
+  db.saveRunData(runId, stepNumber, varName, safeEvidence(String(value ?? ""), ctx));
 }
 function executeExtractJson(node, ctx, runId, stepNumber) {
   const varName = node.variable;
@@ -3349,7 +3757,8 @@ function executeExtractJson(node, ctx, runId, stepNumber) {
   const val = getJsonPath2(ctx.lastResponse.body, jsonPath);
   if (val === void 0) throw new Error(`JSON path "${jsonPath}" not found in response`);
   ctx.variables[varName] = String(val);
-  db.saveRunData(runId, stepNumber, varName, sanitizePII(String(val)));
+  if (isSensitiveVariable(varName)) ctx.redactor?.remember(String(val));
+  db.saveRunData(runId, stepNumber, varName, safeEvidence(String(val), ctx));
 }
 function calcPercentile(sortedMs, pct) {
   if (!sortedMs.length) return 0;
@@ -3495,7 +3904,7 @@ async function runVU(vuId, actionNodes, baseVars, endTime, samples, timeoutMs) {
   }
 }
 async function runPerfTest(flowId, config) {
-  const flow = db.findFlowByPartialId(flowId) || db.findFlowByName(flowId);
+  const flow = db.resolveFlow(flowId);
   if (!flow) throw new Error("Flow not found: " + flowId);
   const graph = JSON.parse(flow.graph);
   const API_ONLY = /* @__PURE__ */ new Set([
@@ -3512,9 +3921,8 @@ async function runPerfTest(flowId, config) {
   const actionNodes = (graph.nodes || []).filter((n) => n.type === "action");
   const apiNodes = actionNodes.filter((n) => API_ONLY.has(n.action));
   if (!apiNodes.length) throw new Error("No API steps found in this flow. perf:run only supports API flows.");
-  const baseVars = {};
   const activeEnv = db.getActiveEnvironment();
-  if (activeEnv) Object.assign(baseVars, activeEnv.variables);
+  const baseVars = mergeRunVariables(process.env, readDotEnvVariables(), activeEnv?.variables, getSelectedProfile()?.variables, globalVars);
   const perfRunId = db.createPerfRun({ flowId: flow.id, flowName: flow.name, config });
   const samples = [];
   const testStart = Date.now();
@@ -3524,7 +3932,7 @@ async function runPerfTest(flowId, config) {
   for (let i = 0; i < config.vus; i++) {
     const delay = Math.round(i * rampDelay);
     vuPromises.push(
-      new Promise((resolve3) => setTimeout(resolve3, delay)).then(
+      new Promise((resolve4) => setTimeout(resolve4, delay)).then(
         () => runVU(i, apiNodes, baseVars, endTime, samples, config.timeout)
       )
     );
@@ -3975,17 +4383,20 @@ function printLogo() {
   \u255A\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u255D
   `));
 }
+function machineOutputRequested() {
+  return parseFlagValue(process.argv, "--output") === "json";
+}
 function info(msg) {
-  console.log(import_chalk.default.blue("  \u2192 ") + msg);
+  (machineOutputRequested() ? console.error : console.log)(import_chalk.default.blue("  \u2192 ") + msg);
 }
 function success(msg) {
-  console.log(import_chalk.default.green("  \u2713 ") + msg);
+  (machineOutputRequested() ? console.error : console.log)(import_chalk.default.green("  \u2713 ") + msg);
 }
 function errorMsg(msg) {
-  console.log(import_chalk.default.red("  \u2717 ") + msg);
+  (machineOutputRequested() ? console.error : console.log)(import_chalk.default.red("  \u2717 ") + msg);
 }
 function warn(msg) {
-  console.log(import_chalk.default.yellow("  \u26A0 ") + msg);
+  (machineOutputRequested() ? console.error : console.log)(import_chalk.default.yellow("  \u26A0 ") + msg);
 }
 function divider() {
   console.log(import_chalk.default.cyan("\u2500".repeat(60)));
@@ -4043,7 +4454,7 @@ function askQuestion(question) {
   getSharedReadline();
   process.stdout.write(question);
   const queued = pendingLines.shift();
-  const linePromise = queued !== void 0 ? Promise.resolve(queued) : new Promise((resolve3) => lineWaiters.push(resolve3));
+  const linePromise = queued !== void 0 ? Promise.resolve(queued) : new Promise((resolve4) => lineWaiters.push(resolve4));
   return linePromise.then((line) => line.trim());
 }
 async function confirmAction(question, defaultAnswer = false) {
@@ -4133,44 +4544,14 @@ var RECORDER_SCRIPT = `
 })();
 `;
 function parseVars(argv) {
-  const vars = {};
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--var" && argv[i + 1]) {
-      const eq = argv[i + 1].indexOf("=");
-      if (eq !== -1) {
-        vars[argv[i + 1].slice(0, eq)] = argv[i + 1].slice(eq + 1);
-      }
-      i++;
-    }
-  }
-  const profile = getSelectedProfile(argv);
-  if (profile?.variables) {
-    for (const [key, val] of Object.entries(profile.variables)) {
-      if (!(key in vars)) vars[key] = val;
-    }
-  }
-  if (profile?.baseUrl) {
-    if (!("BASE_URL" in vars)) vars.BASE_URL = profile.baseUrl;
-    if (!("__baseUrl" in vars)) vars.__baseUrl = profile.baseUrl;
-  }
-  const envFile = path4.join(process.cwd(), ".ghostrun.env");
-  if (fs4.existsSync(envFile)) {
-    const lines = fs4.readFileSync(envFile, "utf8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eq = trimmed.indexOf("=");
-      if (eq !== -1) {
-        const key = trimmed.slice(0, eq).trim();
-        const val = trimmed.slice(eq + 1).trim();
-        if (key && !(key in vars)) vars[key] = val;
-      }
-    }
-  }
-  return vars;
+  return parseVariableArguments(argv);
+}
+function readDotEnvVariables() {
+  const envFile = path4.join(getProjectPaths().root, ".ghostrun.env");
+  return fs4.existsSync(envFile) ? parseEnvVariables(fs4.readFileSync(envFile, "utf8")) : {};
 }
 function resolveVars(text, vars) {
-  return text.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] !== void 0 ? vars[k] : `{{${k}}}`);
+  return interpolateVariables(text, vars);
 }
 async function loadSession(context, name) {
   const sessionPath = sessionFilePath(name);
@@ -4488,13 +4869,13 @@ async function runLearn(url, nameOverride, opts) {
     if (explicitUrl || !isAttached) await page.goto(url);
     if (!browserClosed) {
       closeSharedReadline();
-      await new Promise((resolve3) => {
+      await new Promise((resolve4) => {
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
         rl.on("line", (line) => {
           const trimmed = line.trim();
           if (!trimmed || ["done", "stop", "finish"].includes(trimmed.toLowerCase())) {
             rl.close();
-            resolve3();
+            resolve4();
             return;
           }
           const assertMatch = trimmed.match(/^a (text|url|el|title):\s*(.+)$/i);
@@ -4510,7 +4891,7 @@ async function runLearn(url, nameOverride, opts) {
 `);
           }
         });
-        rl.on("close", () => resolve3());
+        rl.on("close", () => resolve4());
       }).catch(() => {
       });
     }
@@ -4564,10 +4945,29 @@ async function runLearn(url, nameOverride, opts) {
     throw err;
   }
 }
+function mysqlAccessForProfile(services) {
+  return {
+    // Explicit project-local policy; never inherit remote DB access from global config.
+    allowRemoteMysql: readSingleConfig(PROJECT_CONFIG_PATH).policies?.allowRemoteMysql === true,
+    allowedHosts: services?.mysql?.allowedHosts,
+    tlsCa: services?.mysql?.tlsCa,
+    maxExecutionTimeMs: services?.mysql?.maxExecutionTimeMs,
+    projectRoot: getProjectPaths().root
+  };
+}
+function preflightMysqlProfile(services, nodes) {
+  if (!services?.mysql?.connectionSecret) return;
+  const mysqlSteps = nodes.some((node) => node.type === "action" && ["db:query", "db:assert"].includes(String(node.action)) && (node.databaseEngine === "mysql" || node.databaseEngine === void 0 && !services.postgres?.connectionSecret));
+  if (!mysqlSteps) return;
+  const secret = services.mysql.connectionSecret;
+  const value = process.env[secret];
+  if (value && !isMysqlLoopbackUrl(value)) prepareMysqlConnection(secret, mysqlAccessForProfile(services));
+}
 async function executeFlow(flowId, vars, opts) {
   const log = (s) => {
     if (!opts?.jsonOutput && !opts?.quiet) process.stdout.write(s + "\n");
   };
+  vars = vars ?? globalVars;
   const projectConfig = readConfig();
   const noAi = process.argv.includes("--no-ai");
   const aiCiPolicy = projectConfig.policies?.allowAiInCi || "summary-only";
@@ -4578,7 +4978,7 @@ async function executeFlow(flowId, vars, opts) {
     const raw = parseFlagValue(process.argv, "--baseline-threshold");
     return raw ? parseFloat(raw) : projectConfig.policies?.visualDiffThresholdPercent ?? 5;
   })();
-  const flow = db.findFlowByPartialId(flowId) || db.findFlowByName(flowId);
+  const flow = db.resolveFlow(flowId);
   if (!flow) return { passed: false, runId: "", duration: 0, extractedData: {}, error: "Flow not found: " + flowId };
   let graph;
   try {
@@ -4590,8 +4990,10 @@ async function executeFlow(flowId, vars, opts) {
     return { passed: false, runId: "", duration: 0, extractedData: {}, error: "Flow has no executable actions" };
   }
   if (!opts?.jsonOutput && !opts?.quiet && vars && Object.keys(vars).length > 0) {
-    console.log(import_chalk.default.gray("  Variables: " + Object.entries(vars).map(([k, v]) => `${k}=${v}`).join(", ")));
+    console.log(import_chalk.default.gray("  Variables: " + Object.keys(vars).map((k) => `${k}=[SET]`).join(", ")));
   }
+  const selectedProfile = getSelectedProfile();
+  preflightMysqlProfile(selectedProfile?.services, graph.nodes);
   const run = db.createRun(flow.id);
   const screenshotsDir = db.getScreenshotsPath(run.id);
   const actionNodes = graph.nodes.filter((n) => n.type === "action");
@@ -4600,8 +5002,11 @@ async function executeFlow(flowId, vars, opts) {
   let failureScrapeContext;
   const scrapeDiagnostics = [];
   const runStart = Date.now();
-  const runVars = { ...vars || {} };
-  const selectedProfile = getSelectedProfile();
+  const runVars = mergeRunVariables(process.env, readDotEnvVariables());
+  const redactor = new VariableRedactor();
+  redactor.rememberVariables(vars || {});
+  redactor.rememberVariables(selectedProfile?.variables || {});
+  const redact = (value) => safeEvidence(value, { variables: runVars, redactor });
   let resolvedProfileAuth = null;
   let profileSessionLoadName = opts?.sessionLoad;
   let cleanupProfileSession = false;
@@ -4611,16 +5016,21 @@ async function executeFlow(flowId, vars, opts) {
     if (activeEnv.baseUrl && !runVars["__baseUrl"]) runVars["__baseUrl"] = activeEnv.baseUrl;
     if (activeEnv.baseUrl && !runVars["baseUrl"]) runVars["baseUrl"] = activeEnv.baseUrl;
   }
+  if (selectedProfile?.baseUrl) {
+    runVars.BASE_URL = selectedProfile.baseUrl;
+    runVars.__baseUrl = selectedProfile.baseUrl;
+    runVars.baseUrl = selectedProfile.baseUrl;
+  }
   if (selectedProfile?.variables) Object.assign(runVars, selectedProfile.variables);
   const accountKey = selectedProfile ? resolveSelectedAccountKey(selectedProfile, process.argv) : null;
   if (selectedProfile && accountKey) {
     try {
       const applied = await applyProfileAccount(selectedProfile, accountKey, runVars, resolveSecretValue);
       if (!opts?.jsonOutput && !opts?.quiet) {
-        console.log("  " + import_chalk.default.gray("Account: ") + import_chalk.default.cyan(`${applied.accountId}`) + (applied.email ? import_chalk.default.gray(` (${applied.email})`) : ""));
+        console.log("  " + import_chalk.default.gray("Account: ") + import_chalk.default.cyan(`${applied.accountId}`) + (applied.email ? import_chalk.default.gray(" ([REDACTED])") : ""));
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = redact(e instanceof Error ? e.message : String(e));
       if (!opts?.quiet) errorMsg(msg);
       db.updateRun(run.id, { status: "failed", completedAt: /* @__PURE__ */ new Date(), duration: Date.now() - runStart, errorMessage: msg });
       return { passed: false, runId: run.id, duration: Date.now() - runStart, extractedData: {}, error: msg };
@@ -4629,11 +5039,7 @@ async function executeFlow(flowId, vars, opts) {
   if (vars && Object.keys(vars).length > 0) {
     Object.assign(runVars, vars);
   }
-  if (selectedProfile?.baseUrl) {
-    if (!runVars["BASE_URL"]) runVars["BASE_URL"] = selectedProfile.baseUrl;
-    if (!runVars["__baseUrl"]) runVars["__baseUrl"] = selectedProfile.baseUrl;
-    if (!runVars["baseUrl"]) runVars["baseUrl"] = selectedProfile.baseUrl;
-  }
+  redactor.rememberReferences(graph.nodes, runVars);
   const startUrl = runVars["__baseUrl"] || graph.appUrl || flow.appUrl;
   const { label: envLabel, color: envColor } = getEnvLabel(startUrl || "");
   const creatorIcon = flow.createdBy === "agent" ? import_chalk.default.magenta(" \u{1F916}") : import_chalk.default.blue(" \u{1F464}");
@@ -4646,7 +5052,7 @@ async function executeFlow(flowId, vars, opts) {
       console.log(import_chalk.default.red("  \u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518"));
     }
     console.log(import_chalk.default.bold("\n  Running: ") + import_chalk.default.white(flow.name) + provenanceStr);
-    if (startUrl) console.log("  " + import_chalk.default.gray("URL: ") + envColor(startUrl));
+    if (startUrl) console.log("  " + import_chalk.default.gray("URL: ") + envColor(redact(startUrl)));
     if (selectedProfile?.name) console.log("  " + import_chalk.default.gray("Profile: ") + import_chalk.default.cyan(selectedProfile.name));
   }
   try {
@@ -4658,6 +5064,9 @@ async function executeFlow(flowId, vars, opts) {
         accountId: accountKey
       });
       if (resolvedProfileAuth?.injectedVars) Object.assign(runVars, resolvedProfileAuth.injectedVars);
+      Object.assign(runVars, vars || {});
+      redactor.rememberSensitiveFields(resolvedProfileAuth?.apiAuth);
+      redactor.rememberVariables(resolvedProfileAuth?.injectedVars || {});
       if (!profileSessionLoadName && resolvedProfileAuth?.sessionLoadName) {
         profileSessionLoadName = resolvedProfileAuth.sessionLoadName;
         cleanupProfileSession = true;
@@ -4667,7 +5076,7 @@ async function executeFlow(flowId, vars, opts) {
       }
     }
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const errorMessage = error instanceof UnresolvedVariableError ? error.message : redact(error instanceof Error ? error.message : String(error));
     const duration = Date.now() - runStart;
     db.updateRun(run.id, {
       status: "failed",
@@ -4694,6 +5103,7 @@ async function executeFlow(flowId, vars, opts) {
   }
   const ctx = {
     variables: runVars,
+    redactor,
     environmentName: activeEnv?.name,
     profileAuth: resolvedProfileAuth?.apiAuth,
     profileServices: selectedProfile?.services
@@ -4719,18 +5129,30 @@ async function executeFlow(flowId, vars, opts) {
     "db:assert"
   ]);
   const hasBrowserActions = actionNodes.some((n) => !API_ONLY_ACTIONS.has(n.action));
+  const privateEvidence = graphNeedsPrivateEvidence(actionNodes, runVars) || graphNeedsPrivateEvidence([{ url: startUrl }], runVars) || !!resolvedProfileAuth || !!profileSessionLoadName;
+  if (hasBrowserActions && privateEvidence) {
+    log(import_chalk.default.gray("  Visual evidence omitted: this run may contain secret data."));
+    if (baselineMode) {
+      const message = "Visual baseline unavailable for a secret-bearing run";
+      db.updateRun(run.id, { status: "failed", completedAt: /* @__PURE__ */ new Date(), duration: Date.now() - runStart, errorMessage: message });
+      writeEvidenceBundle(run.id, { ci: opts?.ci });
+      if (opts?.jsonOutput) console.log(JSON.stringify({ passed: false, runId: run.id, flowId: flow.id, flowName: redact(flow.name), duration: Date.now() - runStart, error: message, steps: [], extractedData: {} }));
+      else log(message);
+      return { passed: false, runId: run.id, duration: Date.now() - runStart, extractedData: {}, error: message };
+    }
+  }
   let browser = null;
   let browserCtx = null;
   let page = null;
   if (hasBrowserActions) {
     browser = await import_playwright.chromium.launch({ headless: !opts?.visible });
-    const videoDir = opts?.video ? path4.join(PROJECT_GHOSTRUN_PATH, "runs", run.id) : void 0;
+    const videoDir = opts?.video && !privateEvidence ? path4.join(PROJECT_GHOSTRUN_PATH, "runs", run.id) : void 0;
     if (videoDir && !fs4.existsSync(videoDir)) fs4.mkdirSync(videoDir, { recursive: true });
     browserCtx = await browser.newContext({
       ...resolvedProfileAuth?.browserContextOptions || {},
       ...videoDir ? { recordVideo: { dir: videoDir } } : {}
     });
-    if (opts?.trace) {
+    if (opts?.trace && !privateEvidence) {
       await browserCtx.tracing.start({ screenshots: true, snapshots: true });
     }
     page = await browserCtx.newPage();
@@ -4742,7 +5164,19 @@ async function executeFlow(flowId, vars, opts) {
         if (!opts?.quiet) warn(String(e));
       }
     }
-    if (startUrl) await page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: 15e3 });
+    if (startUrl) {
+      try {
+        await page.goto(resolveVars(startUrl, runVars), { waitUntil: "domcontentloaded", timeout: 15e3 });
+      } catch (error) {
+        const message = error instanceof UnresolvedVariableError ? error.message : redact(error instanceof Error ? error.message : String(error));
+        await browser.close();
+        db.updateRun(run.id, { status: "failed", completedAt: /* @__PURE__ */ new Date(), duration: Date.now() - runStart, errorMessage: message });
+        writeEvidenceBundle(run.id, { ci: opts?.ci });
+        if (opts?.jsonOutput) console.log(JSON.stringify({ passed: false, runId: run.id, flowId: flow.id, flowName: redact(flow.name), duration: Date.now() - runStart, error: message, steps: [], extractedData: {} }));
+        else log(message);
+        return { passed: false, runId: run.id, duration: Date.now() - runStart, extractedData: {}, error: message };
+      }
+    }
   }
   let PNG = null;
   let pixelmatch = null;
@@ -4753,28 +5187,30 @@ async function executeFlow(flowId, vars, opts) {
   } catch {
   }
   for (const node of actionNodes) {
-    const label = node.label || node.action || "Step " + stepNum, action = node.action;
+    redactor.rememberReferences(node, runVars);
+    const label = redact(node.label || node.action || "Step " + stepNum), action = node.action;
     const barStr = progressBar(stepNum, actionNodes.length);
     log(import_chalk.default.cyan(`
   [${stepNum}/${actionNodes.length}]`) + ` ${barStr} ` + import_chalk.default.white(label));
-    opts?.onStep?.(stepNum - 1, action, node.selector);
-    const sanitizedStepValue = typeof node.value === "string" ? sanitizeStoredValue(node.value, label, node.selector) : void 0;
+    opts?.onStep?.(stepNum - 1, action, typeof node.selector === "string" ? redact(node.selector) : void 0);
+    const sanitizedStepValue = typeof node.value === "string" ? redact(sanitizeStoredValue(node.value, label, node.selector) || "") : void 0;
     const step = db.createStep({
       runId: run.id,
       stepNumber: stepNum,
       name: label,
       action,
-      selector: node.selector,
+      selector: typeof node.selector === "string" ? redact(node.selector) : void 0,
       value: sanitizedStepValue
     });
     const t = Date.now();
     try {
-      const resolvedNode = {
-        ...node,
-        url: node.url ? resolveVars(node.url, runVars) : node.url,
-        value: node.value ? resolveVars(node.value, runVars) : node.value,
-        selector: node.selector ? resolveVars(node.selector, runVars) : node.selector
-      };
+      const { sql: rawSql, ...stepFields } = node;
+      const resolvedNode = interpolateDeep(stepFields, runVars);
+      if ("sql" in node) resolvedNode.sql = rawSql;
+      if (["fill", "type"].includes(action) && isSensitiveVariable(String(node.label || "") + " " + String(node.selector || ""))) {
+        redactor.remember(resolvedNode.value);
+      }
+      redactor.rememberSensitiveFields(resolvedNode.auth);
       await executeAction(page, action, resolvedNode, ctx, run.id, stepNum);
       if (action === "click" && page) {
         await page.waitForLoadState("domcontentloaded", { timeout: 3e3 }).catch(() => {
@@ -4782,7 +5218,7 @@ async function executeFlow(flowId, vars, opts) {
       }
       const duration = Date.now() - t;
       const isApiAction = API_ONLY_ACTIONS.has(action);
-      if (!isApiAction && page) {
+      if (!isApiAction && page && !privateEvidence) {
         const screenshot = await page.screenshot();
         const sp = path4.join(screenshotsDir, `step-${stepNum}.png`);
         fs4.writeFileSync(sp, screenshot);
@@ -4833,14 +5269,15 @@ async function executeFlow(flowId, vars, opts) {
       log(import_chalk.default.green(`      \u2713 passed`) + import_chalk.default.gray(` (${duration}ms)`));
       if (action === "extract" && resolvedNode.__extracted) {
         const extracted = resolvedNode.__extracted;
-        db.saveRunData(run.id, stepNum, extracted.variable, sanitizePII(extracted.value));
         runVars[extracted.variable] = extracted.value;
-        log(import_chalk.default.cyan(`      \u2192 extracted ${extracted.variable}: ${import_chalk.default.white(extracted.value.slice(0, 60))}`));
+        if (isSensitiveVariable(extracted.variable)) redactor.remember(extracted.value);
+        db.saveRunData(run.id, stepNum, extracted.variable, redact(extracted.value));
+        log(import_chalk.default.cyan(`      \u2192 extracted ${extracted.variable}: ${import_chalk.default.white(redact(extracted.value).slice(0, 60))}`));
       }
     } catch (err) {
       const duration = Date.now() - t;
-      const errorMessage = err instanceof Error ? err.message.split("\n")[0] : String(err);
-      if (["click", "fill", "select"].includes(action) && page) {
+      const errorMessage = err instanceof UnresolvedVariableError ? err.message : redact(err instanceof Error ? err.message.split("\n")[0] : String(err));
+      if (["click", "fill", "select"].includes(action) && page && !(err instanceof UnresolvedVariableError) && !privateEvidence) {
         const healed = await attemptHeal(page, label, node.selector, action, allowAiRepair, !!opts?.quiet || !!opts?.jsonOutput);
         if (healed) {
           const proposal = createRepairProposal({
@@ -4875,7 +5312,7 @@ async function executeFlow(flowId, vars, opts) {
           }
         }
       }
-      if (page && action !== "eval") {
+      if (page && action !== "eval" && !(err instanceof UnresolvedVariableError) && !privateEvidence) {
         const extraProposal = await createFailureRepairProposal({
           action,
           errorMessage,
@@ -4891,7 +5328,7 @@ async function executeFlow(flowId, vars, opts) {
         }
       }
       try {
-        if (page) {
+        if (page && !privateEvidence) {
           const screenshot = await page.screenshot();
           const sp = path4.join(screenshotsDir, `step-${stepNum}-FAILED.png`);
           fs4.writeFileSync(sp, screenshot);
@@ -4902,7 +5339,7 @@ async function executeFlow(flowId, vars, opts) {
       } catch {
         db.updateStep(step.id, { status: "failed", duration, errorMessage });
       }
-      if (page && isCrawleeEnabled()) {
+      if (page && isCrawleeEnabled() && !privateEvidence && !(err instanceof UnresolvedVariableError)) {
         try {
           log(import_chalk.default.gray("      \u2192 scraping failed page for diagnostics..."));
           const scrape = await runCrawleeScrape(page.url(), {
@@ -4922,7 +5359,7 @@ async function executeFlow(flowId, vars, opts) {
       }
       log(import_chalk.default.red(`      \u2717 failed (${duration}ms)`));
       log(import_chalk.default.red(`        \u2514\u2500 ${errorMessage}`));
-      failedStepInfo = { name: label, action, selector: node.selector, errorMessage };
+      failedStepInfo = { name: label, action, selector: typeof node.selector === "string" ? redact(node.selector) : null, errorMessage };
       opts?.onError?.(errorMessage);
       failed = true;
       break;
@@ -4938,7 +5375,7 @@ async function executeFlow(flowId, vars, opts) {
     }
   }
   let traceOutputPath = null;
-  if (opts?.trace && browserCtx) {
+  if (opts?.trace && browserCtx && !privateEvidence) {
     traceOutputPath = path4.join(PROJECT_GHOSTRUN_PATH, "runs", run.id, "trace.zip");
     const traceDir = path4.dirname(traceOutputPath);
     if (!fs4.existsSync(traceDir)) fs4.mkdirSync(traceDir, { recursive: true });
@@ -4947,7 +5384,7 @@ async function executeFlow(flowId, vars, opts) {
     } catch {
     }
   }
-  const videoRecordDir = opts?.video ? path4.join(PROJECT_GHOSTRUN_PATH, "runs", run.id) : null;
+  const videoRecordDir = opts?.video && !privateEvidence ? path4.join(PROJECT_GHOSTRUN_PATH, "runs", run.id) : null;
   if (browser) await browser.close();
   if (cleanupProfileSession && profileSessionLoadName) {
     const tempSessionPath = sessionFilePath(profileSessionLoadName);
@@ -4960,12 +5397,12 @@ async function executeFlow(flowId, vars, opts) {
   }
   const totalDuration = Date.now() - runStart;
   let summary = null;
-  if (failed && failedStepInfo && allowAiSummary) {
+  if (failed && failedStepInfo && allowAiSummary && !privateEvidence) {
     if (!opts?.jsonOutput && !opts?.quiet) process.stdout.write(import_chalk.default.gray("\n  Analyzing failure...\n"));
     const steps = db.listSteps(run.id);
     const result = await callAI(buildFailurePrompt({ flowName: flow.name, steps: steps.map((s) => ({ stepNumber: s.stepNumber, name: s.name, action: s.action, selector: s.selector, status: s.status, errorMessage: s.errorMessage })), failedStep: failedStepInfo, scrapeContext: failureScrapeContext }), { mode: "summary", metadata: { flowId: flow.id, runId: run.id } });
     if (result) {
-      summary = result.text;
+      summary = redact(result.text);
       if (!opts?.jsonOutput && !opts?.quiet) process.stdout.write(import_chalk.default.gray(`  (via ${result.provider})
 `));
     }
@@ -5481,12 +5918,12 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
     }
     case "db:query": {
       if (!ctx) throw new Error("db:query requires execution context");
-      const { engine, connectionSecret, mysqlTls } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
       const sql = engine === "mysql" ? typeof node.sql === "string" ? node.sql : "" : resolveVarsDeep(node.value || node.sql || "", ctx);
       if (!sql) throw new Error(engine === "mysql" ? "MySQL fixture db:query requires raw sql and bound params" : "db:query requires value or sql field");
       const paramsRaw = node.params || [];
       const params = paramsRaw.map((p2) => resolveVarsDeep(p2, ctx));
-      const rows = await runDbQuery(connectionSecret, sql, params, engine, mysqlTls);
+      const rows = await runDbQuery(connectionSecret, sql, params, engine, mysqlAccessForProfile(ctx.profileServices));
       const varName = node.variable || "queryResult";
       ctx.variables[varName] = JSON.stringify(rows);
       ctx.variables[`${varName}Count`] = String(rows.length);
@@ -5500,14 +5937,14 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
     }
     case "db:assert": {
       if (!ctx) throw new Error("db:assert requires execution context");
-      const { engine, connectionSecret, mysqlTls } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
       const sql = engine === "mysql" ? typeof node.sql === "string" ? node.sql : "" : resolveVarsDeep(node.value || node.sql || "", ctx);
       if (!sql) throw new Error(engine === "mysql" ? "MySQL fixture db:assert requires raw sql and bound params" : "db:assert requires value or sql field");
       const expected = resolveVarsDeep(node.expected || "", ctx);
       const assertType = node.assertType || node.assert || "scalar";
       const paramsRaw = node.params || [];
       const params = paramsRaw.map((p2) => resolveVarsDeep(p2, ctx));
-      await assertDbQuery(connectionSecret, sql, expected, { assertType, params, engine, mysqlTls });
+      await assertDbQuery(connectionSecret, sql, expected, { assertType, params, engine, mysqlAccess: mysqlAccessForProfile(ctx.profileServices) });
       break;
     }
     case "services:seed": {
@@ -5612,25 +6049,35 @@ async function runFlow(id, vars) {
     printLogo();
     divider();
   }
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
-  if (!flow) {
-    errorMsg("Flow not found: " + id);
-    process.exit(1);
-  }
+  const flow = db.resolveFlow(id);
+  if (!flow) throw new CliUsageError("Flow not found: " + id);
   if (!jsonOutput) {
     console.log(import_chalk.default.bold("\n  Running: ") + import_chalk.default.white(flow.name) + (visible ? import_chalk.default.yellow(" [visible]") : "") + (ciMode ? import_chalk.default.cyan(" [ci]") : "") + (baseline ? import_chalk.default.magenta(" [baseline]") : "") + (video ? import_chalk.default.magenta(" [video]") : "") + (trace ? import_chalk.default.blue(" [trace]") : "") + "\n");
   }
-  const result = await executeFlow(id, vars, { visible, jsonOutput, ci: ciMode, allowAiSummary, video, trace, baseline, visualThreshold });
-  if (!result.runId && !result.passed) {
-    if (jsonOutput) console.log(JSON.stringify({ passed: false, runId: null, flowId: flow.id, flowName: flow.name, duration: result.duration, error: result.error, steps: [], extractedData: {} }));
-    else errorMsg(result.error || "Flow failed before execution");
+  const result = await executeFlow(flow.id, vars, { visible, quiet: jsonOutput, ci: ciMode, allowAiSummary, video, trace, baseline, visualThreshold });
+  if (jsonOutput) {
+    const steps = result.runId ? db.listSteps(result.runId) : [];
+    const runRecord = result.runId ? db.getRun(result.runId) : null;
+    return { passed: result.passed, runId: result.runId, jsonResult: {
+      passed: result.passed,
+      runId: result.runId || null,
+      flowId: flow.id,
+      flowName: flow.name,
+      duration: result.duration,
+      steps: steps.map((s) => ({ stepNumber: s.stepNumber, name: s.name, status: s.status, duration: s.duration, screenshotPath: s.screenshotPath, errorMessage: s.errorMessage })),
+      extractedData: result.extractedData,
+      summary: runRecord?.summary || null,
+      scrapeDiagnostics: result.scrapeDiagnostics || [],
+      error: result.error
+    } };
   }
+  if (!result.runId && !result.passed) errorMsg(result.error || "Flow failed before execution");
   return { passed: result.passed, runId: result.runId };
 }
 async function runFixFlow(id) {
   printLogo();
   divider();
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
+  const flow = db.resolveFlow(id);
   if (!flow) {
     errorMsg("Flow not found: " + id);
     process.exit(1);
@@ -5667,20 +6114,27 @@ async function runFixFlow(id) {
     }
   });
   await page.addInitScript(RECORDER_SCRIPT);
+  const fixVars = mergeRunVariables(process.env, readDotEnvVariables(), db.getActiveEnvironment()?.variables, getSelectedProfile()?.variables, globalVars);
   const startUrl = graph.appUrl || flow.appUrl;
-  if (startUrl) await page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: 15e3 });
+  if (startUrl) await page.goto(resolveVars(startUrl, fixVars), { waitUntil: "domcontentloaded", timeout: 15e3 });
   for (let i = 0; i < actionNodes.length; i++) {
     const node = actionNodes[i];
     const label = node.label;
     console.log(import_chalk.default.cyan(`
   [${i + 1}/${actionNodes.length}] ${label}`));
     try {
-      await executeAction(page, node.action, node);
+      await executeAction(page, node.action, interpolateDeep(node, fixVars));
       if (node.action === "click") await page.waitForLoadState("domcontentloaded", { timeout: 3e3 }).catch(() => {
       });
       console.log(import_chalk.default.green("      \u2713 passed"));
     } catch (err) {
       const msg = err instanceof Error ? err.message.split("\n")[0] : String(err);
+      if (err instanceof UnresolvedVariableError) {
+        await browser.close();
+        errorMsg(msg);
+        process.exitCode = 1;
+        return;
+      }
       console.log(import_chalk.default.red(`      \u2717 failed: ${msg}`));
       console.log(import_chalk.default.yellow(`
       Current selector: ${import_chalk.default.white(node.selector || "(none)")}`));
@@ -5698,16 +6152,16 @@ async function runFixFlow(id) {
         }, node.selector);
       } catch {
       }
-      const captured = await new Promise((resolve3) => {
+      const captured = await new Promise((resolve4) => {
         waitingForFix = true;
-        fixResolve = resolve3;
+        fixResolve = resolve4;
         const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
         rl.on("line", (line) => {
           if (line.trim().toLowerCase() === "skip") {
             waitingForFix = false;
             fixResolve = null;
             rl.close();
-            resolve3({ type: "skip", timestamp: Date.now() });
+            resolve4({ type: "skip", timestamp: Date.now() });
           }
         });
         const origResolve = fixResolve;
@@ -5727,7 +6181,7 @@ async function runFixFlow(id) {
       console.log(import_chalk.default.green(`      \u2713 Updated: ${import_chalk.default.gray(oldSelector)} \u2192 ${import_chalk.default.white(captured.selector)}`));
       fixesApplied++;
       try {
-        await executeAction(page, node.action, node);
+        await executeAction(page, node.action, interpolateDeep(node, fixVars));
         if (node.action === "click") await page.waitForLoadState("domcontentloaded", { timeout: 3e3 }).catch(() => {
         });
         console.log(import_chalk.default.green("      \u2713 Retry passed"));
@@ -5862,7 +6316,7 @@ async function runListFlows() {
   console.log();
 }
 async function runDeleteFlow(id) {
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
+  const flow = db.resolveFlow(id);
   if (!flow) {
     errorMsg("Flow not found: " + id);
     process.exit(1);
@@ -5877,7 +6331,7 @@ async function runDeleteFlow(id) {
   console.log();
 }
 async function runExportFlow(id) {
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
+  const flow = db.resolveFlow(id);
   if (!flow) {
     errorMsg("Flow not found: " + id);
     process.exit(1);
@@ -5887,26 +6341,34 @@ async function runExportFlow(id) {
   success(`Exported to ${import_chalk.default.cyan(filename)}`);
   console.log();
 }
-async function runImportFlow(filepath) {
-  if (!fs4.existsSync(filepath)) {
-    errorMsg("File not found: " + filepath);
-    process.exit(1);
+async function runImportFlow(filepath, options) {
+  if (options.some((option) => option !== "--as-new") || options.length > 1) {
+    throw new Error("Usage: flow:import <file> [--as-new]");
   }
+  if (!fs4.existsSync(filepath)) throw new Error("File not found: " + filepath);
   let data;
   try {
     data = JSON.parse(fs4.readFileSync(filepath, "utf8"));
   } catch {
-    errorMsg("Invalid JSON");
-    process.exit(1);
-    return;
+    throw new Error("Invalid JSON");
   }
-  const created = db.createFlow({ name: data.flow.name, description: data.flow.description, appUrl: data.flow.appUrl, graph: data.flow.graph });
-  success(`Imported: ${import_chalk.default.white(data.flow.name)}`);
-  info("ID: " + import_chalk.default.gray(created.id.slice(0, 8)));
+  const flow = data?.flow;
+  if (!flow || typeof flow.name !== "string" || !flow.name.trim() || !flow.graph || typeof flow.graph !== "object" || Array.isArray(flow.graph) || flow.description !== void 0 && flow.description !== null && typeof flow.description !== "string" || flow.appUrl !== void 0 && flow.appUrl !== null && typeof flow.appUrl !== "string") {
+    throw new Error("Invalid flow: expected a nonempty name, graph object and optional description/appUrl strings");
+  }
+  const result = db.importFlow({
+    name: flow.name.trim(),
+    description: flow.description,
+    appUrl: flow.appUrl,
+    graph: flow.graph
+  }, options.includes("--as-new"), fs4.existsSync(getProjectPaths().configPath) ? (record, existing) => writeFlowFile(record, existing) : void 0);
+  const verb = result.outcome === "updated" ? "Updated" : result.outcome === "unchanged" ? "Unchanged" : "Imported";
+  success(`${verb}: ${import_chalk.default.white(result.flow.name)}`);
+  info("ID: " + import_chalk.default.gray(result.flow.id));
   console.log();
 }
 async function runRenameFlow(id, newName) {
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
+  const flow = db.resolveFlow(id);
   if (!flow) {
     errorMsg("Flow not found: " + id);
     process.exit(1);
@@ -5916,7 +6378,7 @@ async function runRenameFlow(id, newName) {
   console.log();
 }
 async function runCloneFlow(id) {
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
+  const flow = db.resolveFlow(id);
   if (!flow) {
     errorMsg("Flow not found: " + id);
     process.exit(1);
@@ -6954,7 +7416,7 @@ async function runAnalyzeRun(id) {
   }
 }
 async function runScheduleAdd(id, cronExpr) {
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
+  const flow = db.resolveFlow(id);
   if (!flow) {
     errorMsg("Flow not found: " + id);
     process.exit(1);
@@ -7990,7 +8452,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
     };
     commandHistory.unshift(record);
     commandHistory.splice(50);
-    return new Promise((resolve3) => {
+    return new Promise((resolve4) => {
       const started = Date.now();
       const child = spawn(process.execPath, [process.argv[1], normalized.command, ...normalized.args], {
         cwd: process.cwd(),
@@ -8010,7 +8472,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
         record.duration = Date.now() - started;
         record.completedAt = (/* @__PURE__ */ new Date()).toISOString();
         record.output = err.message;
-        resolve3(record);
+        resolve4(record);
       });
       child.on("close", (code) => {
         record.exitCode = code;
@@ -8018,7 +8480,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
         record.duration = Date.now() - started;
         record.completedAt = (/* @__PURE__ */ new Date()).toISOString();
         record.output = output.slice(-2e4);
-        resolve3(record);
+        resolve4(record);
       });
     });
   }
@@ -9675,11 +10137,11 @@ async function runExplore(url) {
       await loginPage.fill('input[type="password"]', loginCreds.loginPassword, { timeout: 3e3 });
     } catch {
     }
-    await new Promise((resolve3) => {
+    await new Promise((resolve4) => {
       const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
       rl.question(import_chalk.default.cyan("\n  Press Enter once you are logged in... "), () => {
         rl.close();
-        resolve3();
+        resolve4();
       });
     });
     const cookies = await loginPage.context().cookies();
@@ -9891,7 +10353,7 @@ async function runSuiteAdd(suiteName, flowName) {
     errorMsg("Suite not found: " + suiteName);
     process.exit(1);
   }
-  const flow = db.findFlowByPartialId(flowName) || db.findFlowByName(flowName);
+  const flow = db.resolveFlow(flowName);
   if (!flow) {
     errorMsg("Flow not found: " + flowName);
     process.exit(1);
@@ -9978,7 +10440,7 @@ async function runSuiteRun(name, vars) {
         error: passed2 ? void 0 : result.error || (executed === 0 ? "No executable steps completed" : "Flow failed")
       };
     } catch (err) {
-      return { ...base, passed: false, runId: null, duration: 0, error: err instanceof Error ? err.message : String(err) };
+      return { ...base, passed: false, runId: null, duration: 0, error: err instanceof Error ? err.message : String(err), configError: err instanceof MysqlConfigError };
     }
   };
   if (!error) {
@@ -9989,13 +10451,14 @@ async function runSuiteRun(name, vars) {
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   const success2 = !error && results.length > 0 && failed === 0;
-  if (!success2) process.exitCode = 1;
+  if (!success2) process.exitCode = results.some((r) => r.configError) ? 2 : 1;
   let junitPath;
   if (reporter === "junit") {
     const cases = error ? [{ name: "Suite validation", status: "failed", duration: 0, errorMessage: error }] : results.map((r) => ({ name: r.name, status: r.passed ? "passed" : "failed", duration: r.duration, errorMessage: r.error }));
     junitPath = await writeJUnitReport(suite?.name || name, `suite-${suiteRunId}`, cases, duration, output && !jsonOutput ? output : null);
   }
   if (jsonOutput) {
+    if (junitPath) console.error("JUnit report: " + junitPath);
     console.log(JSON.stringify({
       suite: suite?.name || name,
       profile: profile?.name || null,
@@ -10022,7 +10485,7 @@ async function runSuiteRun(name, vars) {
   }
 }
 async function runBaselineSet(id) {
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
+  const flow = db.resolveFlow(id);
   if (!flow) {
     errorMsg("Flow not found: " + id);
     process.exit(1);
@@ -10050,7 +10513,7 @@ async function runBaselineSet(id) {
   console.log();
 }
 async function runBaselineClear(id) {
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
+  const flow = db.resolveFlow(id);
   if (!flow) {
     errorMsg("Flow not found: " + id);
     process.exit(1);
@@ -10060,7 +10523,7 @@ async function runBaselineClear(id) {
   console.log();
 }
 async function runBaselineShow(id) {
-  const flow = db.findFlowByPartialId(id) || db.findFlowByName(id);
+  const flow = db.resolveFlow(id);
   if (!flow) {
     errorMsg("Flow not found: " + id);
     process.exit(1);
@@ -10602,7 +11065,7 @@ async function runInit(extraArgs = []) {
 async function runMonitorOnce(flowId) {
   printLogo();
   divider();
-  const flow = db.findFlowByPartialId(flowId) || db.findFlowByName(flowId);
+  const flow = db.resolveFlow(flowId);
   if (!flow) {
     errorMsg("Flow not found: " + flowId);
     process.exit(1);
@@ -10939,9 +11402,9 @@ When a flow fails, check if recent runs have the same issue. Suggest specific fi
     }
   }
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const askUser = () => new Promise((resolve3) => {
+  const askUser = () => new Promise((resolve4) => {
     process.stdout.write(import_chalk.default.cyan("\n  You  \u203A "));
-    rl.once("line", resolve3);
+    rl.once("line", resolve4);
   });
   while (true) {
     let input;
@@ -10965,11 +11428,11 @@ When a flow fails, check if recent runs have the same issue. Suggest specific fi
     const runMatch = fullResponse.match(/\[RUN:\s*([^\]]+)\]/i);
     if (runMatch) {
       const flowQuery = runMatch[1].trim();
-      const targetFlow = db.findFlowByPartialId(flowQuery) || db.findFlowByName(flowQuery);
+      const targetFlow = db.resolveFlow(flowQuery);
       if (targetFlow) {
         process.stdout.write(import_chalk.default.cyan(`
   Run "${targetFlow.name}"? (y/N) `));
-        const confirm = await new Promise((resolve3) => rl.once("line", resolve3));
+        const confirm = await new Promise((resolve4) => rl.once("line", resolve4));
         if (confirm.trim().toLowerCase() === "y") {
           console.log();
           const result = await executeFlow(targetFlow.id, globalVars);
@@ -11509,11 +11972,11 @@ async function runInteractive(initialState) {
   }
 }
 function _pause() {
-  return new Promise((resolve3) => {
+  return new Promise((resolve4) => {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     rl.question(import_chalk.default.gray("  Press Enter to continue..."), () => {
       rl.close();
-      resolve3();
+      resolve4();
     });
   });
 }
@@ -11799,7 +12262,7 @@ async function runPerfRun(flowId, extraArgs) {
   const config = parsePerfArgs(extraArgs);
   printLogo();
   divider();
-  const flow = db.findFlowByPartialId(flowId) || db.findFlowByName(flowId);
+  const flow = db.resolveFlow(flowId);
   if (!flow) {
     errorMsg("Flow not found: " + flowId);
     process.exit(1);
@@ -11835,7 +12298,7 @@ async function runPerfExport(flowId, extraArgs) {
   const errRate = parseFloat(extraArgs[extraArgs.indexOf("--max-errors") + 1] || "1");
   const outputFlag = extraArgs.indexOf("--output");
   const outputFile = outputFlag !== -1 ? extraArgs[outputFlag + 1] : "";
-  const flow = db.findFlowByPartialId(flowId) || db.findFlowByName(flowId);
+  const flow = db.resolveFlow(flowId);
   if (!flow) {
     errorMsg("Flow not found: " + flowId);
     process.exit(1);
@@ -12289,13 +12752,15 @@ async function runDoctor() {
   printLogo();
   divider();
   console.log(import_chalk.default.bold("\n  GhostRun Health Check\n"));
-  const check = (label, ok, detail) => {
-    const badge = ok ? import_chalk.default.green("  OK  ") : import_chalk.default.red(" FAIL ");
+  let requiredFailed = false;
+  const check = (label, ok, detail, required = true) => {
+    if (required && !ok) requiredFailed = true;
+    const badge = ok ? import_chalk.default.green("  OK  ") : required ? import_chalk.default.red(" FAIL ") : import_chalk.default.yellow(" WARN ");
     const desc = detail ? import_chalk.default.gray(" \u2014 " + detail) : "";
     console.log(`  [${badge}] ${label}${desc}`);
   };
-  const [major, minor] = process.versions.node.split(".").map(Number);
-  const runtimeOkay = (major > 22 || major === 22 && minor >= 14) && Number(process.versions.napi ?? 0) >= 10;
+  const [major2, minor2] = process.versions.node.split(".").map(Number);
+  const runtimeOkay = (major2 > 22 || major2 === 22 && minor2 >= 14) && Number(process.versions.napi ?? 0) >= 10;
   check(
     "Node.js >= 22.14.0 and Node-API >= 10",
     runtimeOkay,
@@ -12311,30 +12776,31 @@ async function runDoctor() {
   }
   check("Playwright Chromium browser", chromiumInstalled, chromiumDetail);
   const hasApiKey = !!process.env.ANTHROPIC_API_KEY;
-  check("ANTHROPIC_API_KEY set", hasApiKey, hasApiKey ? "present" : "not set \u2014 AI features may be limited");
+  check("ANTHROPIC_API_KEY set", hasApiKey, hasApiKey ? "present" : "not set \u2014 AI features may be limited", false);
   const paths = getProjectPaths();
   const projectDbPath = paths.dbPath;
   const projectDbExists = fs4.existsSync(projectDbPath);
   check("Project database", projectDbExists || fs4.existsSync(PROJECT_CONFIG_PATH), projectDbExists ? projectDbPath : "run ghostrun init in project root");
   const globalDbPath = path4.join(DATA_PATH2, "data", "ghostrun.db");
   const globalDbExists = fs4.existsSync(globalDbPath);
-  check("Global database (legacy)", globalDbExists, globalDbExists ? globalDbPath : "optional \u2014 project DB is primary");
+  check("Global database (legacy)", globalDbExists, globalDbExists ? globalDbPath : "optional \u2014 project DB is primary", false);
   const wsExists = fs4.existsSync(PROJECT_CONFIG_PATH);
   check("Project workspace initialised", wsExists, wsExists ? PROJECT_CONFIG_PATH : "run: ghostrun init");
-  const activeProfileName = readConfig().activeProfile || null;
+  const activeProfileName = getSelectedProfileName();
   const activeProfileObj = activeProfileName ? getProfile(activeProfileName) : null;
-  check("Active profile", !!activeProfileName, activeProfileName || "none \u2014 use: ghostrun profile use <name>");
+  check("Active profile", !!activeProfileObj, activeProfileName || "none \u2014 use: ghostrun profile use <name>", !!activeProfileName);
   if (activeProfileObj?.services && (isEmailBridgeEnabled(activeProfileObj.services) || activeProfileObj.services.webhook || activeProfileObj.services.postgres?.connectionSecret || activeProfileObj.services.mysql?.connectionSecret)) {
-    const svcResults = await runServicesDoctor(activeProfileObj.services);
+    const svcResults = await runServicesDoctor(activeProfileObj.services, mysqlAccessForProfile(activeProfileObj.services));
     for (const r of svcResults) {
-      check(`Service: ${r.name}`, r.ok, r.detail);
+      check(`Service: ${r.name}`, r.ok, r.detail, r.required !== false);
     }
   } else if (activeProfileObj?.auth?.strategy && activeProfileObj.auth.strategy !== "none") {
     check("Profile auth", true, `${activeProfileObj.auth.strategy} \u2014 credentials via env or .ghostrun/auth/secrets/`);
   }
   const ollamaModel = await isOllamaRunning();
-  check("Ollama running", !!ollamaModel, ollamaModel ? `model: ${ollamaModel}` : "not reachable (optional)");
+  check("Ollama running", !!ollamaModel, ollamaModel ? `model: ${ollamaModel}` : "not reachable (optional)", false);
   console.log();
+  if (requiredFailed) process.exitCode = 1;
 }
 async function writeJUnitReport(flowName, runId, steps, totalDurationMs, outputPath) {
   const outPath = outputPath ? path4.resolve(outputPath) : path4.join(PROJECT_GHOSTRUN_PATH, "reports", `junit-${runId}.xml`);
@@ -12543,7 +13009,7 @@ async function runMonitor(flowId, extraArgs = []) {
     config.activeProfile = profileArg;
     writeConfig(config);
   }
-  const flow = db.findFlowByPartialId(flowId) || db.findFlowByName(flowId);
+  const flow = db.resolveFlow(flowId);
   if (!flow) {
     errorMsg("Flow not found: " + flowId);
     process.exit(1);
@@ -12675,9 +13141,10 @@ function initializeDatabase() {
   });
   if (hasProject) {
     const sync = syncFlowsFromDisk(
-      (data) => manager.createFlow(data),
-      (name) => manager.findFlowByName(name),
-      (id, data) => manager.updateFlow(id, data)
+      (data) => manager.createFlow(data, false),
+      (id) => manager.getFlow(id),
+      (name) => manager.findFlowsByExactName(name),
+      (id, data) => manager.updateFlowFromDisk(id, data)
     );
     if (sync.imported + sync.updated > 0 && process.env.GHOSTRUN_QUIET !== "1" && parseFlagValue(process.argv, "--output") !== "json") {
       info(`Synced flows from disk: ${sync.imported} imported, ${sync.updated} updated`);
@@ -12688,9 +13155,10 @@ function initializeDatabase() {
 async function runSyncFlows() {
   ensureProjectWorkspace();
   const sync = syncFlowsFromDisk(
-    (data) => db.createFlow(data),
-    (name) => db.findFlowByName(name),
-    (id, data) => db.updateFlow(id, data)
+    (data) => db.createFlow(data, false),
+    (id) => db.getFlow(id),
+    (name) => db.findFlowsByExactName(name),
+    (id, data) => db.updateFlowFromDisk(id, data)
   );
   success(`Flow sync complete \u2014 imported ${sync.imported}, updated ${sync.updated}, skipped ${sync.skipped}`);
   const files = listFlowFiles();
@@ -12717,8 +13185,7 @@ async function runMigrateProjectScope() {
   const globalFlows = globalDb.listFlows();
   let imported = 0;
   for (const flow of globalFlows) {
-    const existing = db.findFlowByName(flow.name);
-    if (existing) continue;
+    if (db.findFlowsByExactName(flow.name).length) continue;
     db.createFlow({
       name: flow.name,
       description: flow.description || void 0,
@@ -12730,9 +13197,10 @@ async function runMigrateProjectScope() {
   }
   globalDb.close();
   const diskSync = syncFlowsFromDisk(
-    (data) => db.createFlow(data),
-    (name) => db.findFlowByName(name),
-    (id, data) => db.updateFlow(id, data)
+    (data) => db.createFlow(data, false),
+    (id) => db.getFlow(id),
+    (name) => db.findFlowsByExactName(name),
+    (id, data) => db.updateFlowFromDisk(id, data)
   );
   success(`Project scope migration complete`);
   info(`Global flows copied: ${imported}`);
@@ -12764,9 +13232,10 @@ async function runServicesCommand(subArgs) {
     }
     case "doctor": {
       console.log(import_chalk.default.bold("\n  Service Bridge Health\n"));
-      const results = await runServicesDoctor(profile?.services);
+      const results = await runServicesDoctor(profile?.services, mysqlAccessForProfile(profile?.services));
+      if (results.some((r) => !r.ok && r.required !== false)) process.exitCode = 1;
       for (const r of results) {
-        const badge = r.ok ? import_chalk.default.green(" OK ") : import_chalk.default.red("FAIL");
+        const badge = r.ok ? import_chalk.default.green(" OK ") : r.required === false ? import_chalk.default.yellow("WARN") : import_chalk.default.red("FAIL");
         console.log(`  [${badge}] ${r.name} \u2014 ${r.detail}`);
       }
       console.log();
@@ -12841,9 +13310,11 @@ async function runServicesCommand(subArgs) {
       process.exit(1);
   }
 }
+var CliUsageError = class extends Error {
+};
 async function main() {
-  db = initializeDatabase();
   if (!cmd) {
+    db = initializeDatabase();
     await runHome();
     db.close();
     return;
@@ -12893,7 +13364,7 @@ async function main() {
     console.log(`  ${C("flow:fix <id|name>")}${G("Interactively repair broken selectors")}`);
     console.log(`  ${C("flow:delete <id|name>")}${G("Delete a flow")}`);
     console.log(`  ${C("flow:export <id|name>")}${G("Export flow to .flow.json")}`);
-    console.log(`  ${C("flow:import <file>")}${G("Import flow from .flow.json")}`);
+    console.log(`  ${C("flow:import <file> [--as-new]")}${G("Update exact name or deliberately create a new copy")}`);
     console.log(`  ${C("flow:rename <id|name> <new>")}${G("Rename a flow")}`);
     console.log(`  ${C("flow:clone <id|name>")}${G("Duplicate a flow")}`);
     console.log(`  ${C("flow:dedupe [--apply]")}${G("Find/remove flows duplicated by name+content")}`);
@@ -13018,6 +13489,12 @@ async function main() {
     console.log();
     process.exit(0);
   }
+  if (args.includes("--profile")) {
+    const selected = parseFlagValue(args, "--profile");
+    if (!selected || selected.startsWith("-")) throw new CliUsageError("Profile name required after --profile");
+    if (!getProfile(selected)) throw new CliUsageError("Profile not found: " + selected);
+  }
+  db = initializeDatabase();
   if (cmd === "repair" && args[1]) {
     const sub = args[1];
     const rest = args.slice(2);
@@ -13325,10 +13802,7 @@ async function main() {
       break;
     }
     case "run": {
-      if (!args[1]) {
-        errorMsg("Flow ID or name required");
-        process.exit(1);
-      }
+      if (!args[1] || args[1].startsWith("-")) throw new CliUsageError("Flow ID or name required");
       const reportFlag = args.indexOf("--report");
       const reportFmt = reportFlag >= 0 ? args[reportFlag + 1] || "html" : null;
       const reportOut = (() => {
@@ -13337,7 +13811,7 @@ async function main() {
       })();
       const reporterIdx = args.indexOf("--reporter");
       const reporterFmt = reporterIdx >= 0 ? args[reporterIdx + 1] || "" : null;
-      const { passed, runId: savedRunId } = await runFlow(args[1], globalVars);
+      const { passed, runId: savedRunId, jsonResult } = await runFlow(args[1], globalVars);
       if (!passed) process.exitCode = 1;
       if (reportFmt && savedRunId) {
         const outFile = reportOut || `ghostrun-report-${savedRunId.slice(0, 8)}.html`;
@@ -13347,7 +13821,7 @@ async function main() {
         const runSteps = db.listSteps(savedRunId);
         const runRecord = db.getRun(savedRunId);
         const totalMs = runRecord?.duration || 0;
-        const flowRecord = runRecord ? db.findFlowByPartialId(runRecord.flowId) || db.findFlowByName(runRecord.flowId) : null;
+        const flowRecord = runRecord ? db.resolveFlow(runRecord.flowId) : null;
         const flowNameForReport = flowRecord?.name || args[1];
         const junitPath = await writeJUnitReport(
           flowNameForReport,
@@ -13357,7 +13831,9 @@ async function main() {
           reportFmt ? null : reportOut
         );
         info("JUnit report: " + import_chalk.default.cyan(junitPath));
+        if (jsonResult) jsonResult.junitPath = junitPath;
       }
+      if (jsonResult) console.log(JSON.stringify(jsonResult));
       break;
     }
     case "flow:list":
@@ -13389,7 +13865,7 @@ async function main() {
         errorMsg("File path required");
         process.exit(1);
       }
-      await runImportFlow(args[1]);
+      await runImportFlow(args[1], args.slice(2));
       break;
     case "flow:rename":
       if (!args[1] || !args[2]) {
@@ -13621,14 +14097,15 @@ async function main() {
       await runVarDump(args[1]);
       break;
     default:
-      errorMsg("Unknown command: " + cmd);
-      console.log("  Run without args for help.");
-      process.exit(1);
+      throw new CliUsageError("Unknown command: " + cmd);
   }
   if (cmd !== "serve") db.close();
   closeSharedReadline();
 }
 main().catch((err) => {
-  errorMsg(String(err));
-  process.exit(1);
+  const message = err instanceof Error ? err.message : String(err);
+  if (machineOutputRequested()) {
+    console.log(JSON.stringify(cmd === "suite:run" ? { success: false, total: 0, passed: 0, failed: 0, results: [], error: message } : { passed: false, error: message }));
+  } else console.error(message);
+  process.exit(err instanceof CliUsageError || err instanceof MysqlConfigError ? 2 : 1);
 });

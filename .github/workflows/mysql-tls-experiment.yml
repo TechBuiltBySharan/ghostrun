@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [22.x, 24.x]
+        node: [22.14.0, 22.x, 24.x]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -70,6 +70,10 @@ jobs:
           INSERT INTO contacts VALUES ('mine','alpha'),('other','beta');
           CREATE USER 'ghostrun_reader'@'%' IDENTIFIED BY 'fixture-reader-only' REQUIRE SSL;
           GRANT SELECT ON ghostrun_fixture.contacts TO 'ghostrun_reader'@'%';
+          CREATE USER 'ghostrun_writer'@'%' IDENTIFIED BY 'fixture-reader-only' REQUIRE SSL;
+          GRANT SELECT, INSERT ON ghostrun_fixture.contacts TO 'ghostrun_writer'@'%';
+          CREATE USER 'ghostrun_updater'@'%' IDENTIFIED BY 'fixture-reader-only' REQUIRE SSL;
+          GRANT SELECT, UPDATE ON ghostrun_fixture.contacts TO 'ghostrun_updater'@'%';
           SQL
           docker exec -i "$plain_id" mysql -uroot -pfixture-root-only ghostrun_fixture <<'SQL'
           SELECT VERSION();
@@ -85,12 +89,8 @@ jobs:
             echo "GHOSTRUN_TLS_MYSQL_URL=mysql://ghostrun_reader:fixture-reader-only@mysql-staging.fixture.test:$tls_port/ghostrun_fixture"
             echo "GHOSTRUN_TLS_WRONG_HOST_URL=mysql://ghostrun_reader:fixture-reader-only@wrong-staging.fixture.test:$tls_port/ghostrun_fixture"
             echo "GHOSTRUN_TLS_PLAINTEXT_URL=mysql://ghostrun_reader:fixture-reader-only@mysql-plaintext.fixture.test:$plain_port/ghostrun_fixture"
-            echo "GHOSTRUN_TLS_MYSQL_CA<<GHOSTRUN_CA_END"
-            cat "$CERTDIR/server/ca.pem"
-            echo "GHOSTRUN_CA_END"
-            echo "GHOSTRUN_TLS_WRONG_CA<<GHOSTRUN_WRONG_CA_END"
-            cat "$CERTDIR/wrong-ca.pem"
-            echo "GHOSTRUN_WRONG_CA_END"
+            echo "GHOSTRUN_TLS_MYSQL_CA_PATH=$CERTDIR/server/ca.pem"
+            echo "GHOSTRUN_TLS_WRONG_CA_PATH=$CERTDIR/wrong-ca.pem"
           } >> "$GITHUB_ENV"
       - name: Verify TLS identity and no downgrade with actual MySQL
         run: npx vitest run tests/unit/mysql-tls.test.ts tests/unit/mysql-readonly.test.ts tests/e2e/mysql-tls.test.ts

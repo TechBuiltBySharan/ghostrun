@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import Database from 'better-sqlite3';
 import { randomUUID as uuidv4 } from 'crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 const HOME_DIR = process.env.HOME || process.env.USERPROFILE || '.';
 export const DATA_PATH = path.join(HOME_DIR, '.ghostrun');
@@ -168,14 +169,14 @@ export class DatabaseManager {
   }
 
   // ---- Flows ----
-  createFlow(data: { name: string; description?: string; appUrl?: string; graph?: object; createdBy?: string }) {
-    const id = uuidv4();
+  createFlow(data: { id?: string; name: string; description?: string | null; appUrl?: string | null; graph?: object; createdBy?: string }, syncToDisk = true) {
+    const id = data.id ?? uuidv4();
     const now = new Date().toISOString();
     const createdBy = data.createdBy || 'human';
     this.db.prepare(`INSERT INTO flows (id, name, description, app_url, graph, created_at, updated_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, data.name, data.description || null, data.appUrl || null, JSON.stringify(data.graph || {}), now, now, createdBy);
     const flow = this.getFlow(id)!;
-    this.flowSyncHook?.('create', flow);
+    if (syncToDisk) this.flowSyncHook?.('create', flow);
     return flow;
   }
   verifyFlow(id: string) { this.db.prepare('UPDATE flows SET verified = 1 WHERE id = ?').run(id); }
@@ -183,27 +184,101 @@ export class DatabaseManager {
     const r = this.db.prepare('SELECT * FROM flows WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return r ? this.mapFlow(r) : null;
   }
+  private ambiguousFlow(query: string, rows: Array<{ id: string; name: string }>): never {
+    const choices = rows.map(r => `${r.id} (${r.name})`).sort().join(', ');
+    throw new Error(`Ambiguous flow "${query}". Use a full flow ID: ${choices}`);
+  }
   findFlowByPartialId(q: string) {
-    const rows = this.db.prepare('SELECT * FROM flows WHERE id LIKE ?').all(q + '%') as Record<string, unknown>[];
+    if (!q) return null;
+    const exact = this.getFlow(q);
+    if (exact) return exact;
+    const rows = this.db.prepare('SELECT * FROM flows WHERE substr(id, 1, length(?)) = ?').all(q, q) as Record<string, unknown>[];
+    if (rows.length > 1) this.ambiguousFlow(q, rows.map(r => this.mapFlow(r)));
     return rows.length === 1 ? this.mapFlow(rows[0]) : null;
+  }
+  findFlowsByExactName(name: string) {
+    const lower = name.trim().toLowerCase();
+    return this.listFlows().filter(flow => flow.name.trim().toLowerCase() === lower);
   }
   findFlowByName(name: string) {
-    const lower = name.toLowerCase();
-    const rows = this.db.prepare('SELECT * FROM flows WHERE LOWER(name) LIKE ?').all(`%${lower}%`) as Record<string, unknown>[];
-    if (rows.length === 0) return null;
-    // Prefer an exact (case-insensitive) match over substring ambiguity. Without this, once two
-    // flows' names overlap as substrings of each other (e.g. "Auth Guard" and "User Plan Auth
-    // Guard"), every lookup for either exact name becomes "ambiguous" and returns null — which
-    // callers like syncFlowsFromDisk treat as "not found" and re-import as a new flow, doubling
-    // the flow count on every single command invocation forever.
-    const exact = rows.find(r => (r.name as string).toLowerCase() === lower);
-    if (exact) return this.mapFlow(exact);
-    return rows.length === 1 ? this.mapFlow(rows[0]) : null;
+    const lower = name.trim().toLowerCase();
+    if (!lower) return null;
+    const exact = this.findFlowsByExactName(name);
+    if (exact.length > 1) this.ambiguousFlow(name, exact);
+    if (exact.length === 1) return exact[0];
+    const rows = this.listFlows().filter(flow => flow.name.toLowerCase().includes(lower));
+    if (rows.length > 1) this.ambiguousFlow(name, rows);
+    return rows.length === 1 ? rows[0] : null;
   }
+
+  resolveFlow(query: string) {
+    const exactId = this.getFlow(query);
+    if (exactId) return exactId;
+    const exactNames = this.findFlowsByExactName(query);
+    if (exactNames.length > 1) this.ambiguousFlow(query, exactNames);
+    if (exactNames.length === 1) return exactNames[0];
+    return this.findFlowByPartialId(query) || this.findFlowByName(query);
+  }
+
+  // A normal import updates the one exact name only; an intentional copy
+  // always uses a new UUID. Save replaced content transactionally with the
+  // row, so neither history nor existing suite/run foreign keys are lost.
+  importFlow(data: { name: string; description?: string | null; appUrl?: string | null; graph: object },
+    asNew: boolean, persist?: (flow: NonNullable<ReturnType<DatabaseManager['getFlow']>>, existing: boolean) => unknown) {
+    return this.db.transaction(() => {
+      const matches = asNew ? [] : this.findFlowsByExactName(data.name);
+      if (matches.length > 1) this.ambiguousFlow(data.name, matches);
+      const existing = matches[0];
+      if (!existing) {
+        const flow = this.createFlow(data, false);
+        persist?.(flow, false);
+        return { flow, outcome: 'imported' as const };
+      }
+      const description = data.description === undefined ? existing.description : data.description;
+      const appUrl = data.appUrl === undefined ? existing.appUrl : data.appUrl;
+      if (existing.name === data.name && existing.description === description &&
+          existing.appUrl === appUrl && isDeepStrictEqual(JSON.parse(existing.graph), data.graph)) {
+        persist?.(existing, true);
+        return { flow: existing, outcome: 'unchanged' as const };
+      }
+      this.recordFlowImportHistory(existing.id);
+      const flow = this.updateFlow(existing.id, { name: data.name, description, appUrl, graph: data.graph }, false)!;
+      // Import changed content: do not inherit the old verification flag.
+      this.db.prepare('UPDATE flows SET verified = 0 WHERE id = ?').run(flow.id);
+      const updated = this.getFlow(flow.id)!;
+      persist?.(updated, true);
+      return { flow: updated, outcome: 'updated' as const };
+    }).immediate();
+  }
+  private recordFlowImportHistory(id: string) {
+    const oldRow = this.db.prepare('SELECT * FROM flows WHERE id = ?').get(id);
+    this.db.prepare('INSERT INTO flow_import_history (id, flow_id, snapshot, replaced_at) VALUES (?, ?, ?, ?)')
+      .run(uuidv4(), id, JSON.stringify(oldRow), new Date().toISOString());
+  }
+
+  // Disk edits are imports too. If an explicit import points to an edited
+  // managed file, startup sync may see its new graph first; preserve the
+  // prior DB revision rather than silently replacing it.
+  updateFlowFromDisk(id: string, data: Partial<{ name: string; description: string | null; appUrl: string | null; graph: object }>) {
+    return this.db.transaction(() => {
+      const previous = this.getFlow(id);
+      if (!previous) return null;
+      const changed = (data.name !== undefined && previous.name !== data.name) ||
+        (data.description !== undefined && previous.description !== data.description) ||
+        (data.appUrl !== undefined && previous.appUrl !== data.appUrl) ||
+        (data.graph !== undefined && !isDeepStrictEqual(JSON.parse(previous.graph), data.graph));
+      if (!changed) return previous;
+      this.recordFlowImportHistory(id);
+      this.updateFlow(id, data, false);
+      this.db.prepare('UPDATE flows SET verified = 0 WHERE id = ?').run(id);
+      return this.getFlow(id);
+    }).immediate();
+  }
+
   listFlows() {
     return (this.db.prepare('SELECT * FROM flows ORDER BY updated_at DESC').all() as Record<string, unknown>[]).map(r => this.mapFlow(r));
   }
-  updateFlow(id: string, data: Partial<{ name: string; description: string; appUrl: string; graph: object }>) {
+  updateFlow(id: string, data: Partial<{ name: string; description: string | null; appUrl: string | null; graph: object }>, syncToDisk = true) {
     const updates: string[] = []; const values: unknown[] = [];
     if (data.name !== undefined) { updates.push('name = ?'); values.push(data.name); }
     if (data.description !== undefined) { updates.push('description = ?'); values.push(data.description); }
@@ -212,7 +287,7 @@ export class DatabaseManager {
     updates.push("updated_at = datetime('now')"); values.push(id);
     this.db.prepare(`UPDATE flows SET ${updates.join(', ')} WHERE id = ?`).run(...values);
     const flow = this.getFlow(id);
-    if (flow) this.flowSyncHook?.('update', flow);
+    if (flow && syncToDisk) this.flowSyncHook?.('update', flow);
     return flow;
   }
   deleteFlow(id: string) {
@@ -377,6 +452,12 @@ export class DatabaseManager {
       pages_count INTEGER NOT NULL DEFAULT 0, result_path TEXT, run_id TEXT,
       step_number INTEGER, explore_report_id TEXT, error_message TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')), completed_at TEXT
+    )`,
+    // v9: preserve previous content of explicitly re-imported flows.
+    `CREATE TABLE IF NOT EXISTS flow_import_history (
+      id TEXT PRIMARY KEY, flow_id TEXT NOT NULL, snapshot TEXT NOT NULL,
+      replaced_at TEXT NOT NULL,
+      FOREIGN KEY (flow_id) REFERENCES flows(id) ON DELETE CASCADE
     )`,
     // --- add new migrations below this line ---
   ];

@@ -7,7 +7,7 @@ import * as path from 'path';
 import * as http from 'http';
 import * as crypto from 'crypto';
 import { getProjectPaths } from './project-scope';
-import { runMysqlReadOnlyQuery, validateMysqlTlsConfig, prepareMysqlConnection, type MysqlTlsConfig } from './mysql-readonly';
+import { runMysqlReadOnlyQuery, inspectMysqlRemote, isMysqlLoopbackUrl, type MysqlAccessOptions } from './mysql-readonly';
 
 export interface EmailServiceConfig {
   /** Omit or set `none` to skip Mailpit — use profile auth + secrets instead */
@@ -25,7 +25,7 @@ export interface WebhookServiceConfig {
 export interface ProfileServices {
   email?: EmailServiceConfig;
   webhook?: WebhookServiceConfig;
-  mysql?: { connectionSecret?: string; tls?: MysqlTlsConfig };
+  mysql?: { connectionSecret?: string; allowedHosts?: string[]; tlsCa?: string; maxExecutionTimeMs?: number };
   postgres?: {
     connectionSecret?: string;
     readOnly?: boolean;
@@ -34,7 +34,7 @@ export interface ProfileServices {
 }
 
 export type DbEngine = 'postgres' | 'mysql';
-export function resolveDbService(services: ProfileServices | undefined, requested: unknown): { engine: DbEngine; connectionSecret: string; mysqlTls?: MysqlTlsConfig } {
+export function resolveDbService(services: ProfileServices | undefined, requested: unknown): { engine: DbEngine; connectionSecret: string } {
   if (requested !== undefined && requested !== 'postgres' && requested !== 'mysql') throw new Error('Invalid databaseEngine');
   if (requested === undefined && services?.postgres?.connectionSecret && services?.mysql?.connectionSecret) {
     throw new Error('Choose databaseEngine when both MySQL and PostgreSQL are configured');
@@ -42,8 +42,7 @@ export function resolveDbService(services: ProfileServices | undefined, requeste
   const engine = requested ?? (services?.mysql?.connectionSecret ? 'mysql' : 'postgres');
   const connectionSecret = services?.[engine]?.connectionSecret;
   if (!connectionSecret) throw new Error('Missing profile.services.' + engine + '.connectionSecret');
-  const mysqlTls = engine === 'mysql' ? validateMysqlTlsConfig(services?.mysql?.tls) : undefined;
-  return mysqlTls ? { engine, connectionSecret, mysqlTls } : { engine, connectionSecret };
+  return { engine, connectionSecret };
 }
 
 export interface MailpitMessage {
@@ -254,12 +253,13 @@ export function stopHookCatcher(): void {
 }
 
 export interface ServiceDoctorResult {
+  required?: boolean;
   name: string;
   ok: boolean;
   detail: string;
 }
 
-export async function runServicesDoctor(services?: ProfileServices): Promise<ServiceDoctorResult[]> {
+export async function runServicesDoctor(services?: ProfileServices, mysqlAccess: MysqlAccessOptions = {}): Promise<ServiceDoctorResult[]> {
   const results: ServiceDoctorResult[] = [];
   if (!services || (!isEmailBridgeEnabled(services) && !isWebhookBridgeEnabled(services) && !services.postgres?.connectionSecret && !services.mysql?.connectionSecret)) {
     results.push({
@@ -273,10 +273,10 @@ export async function runServicesDoctor(services?: ProfileServices): Promise<Ser
     const apiUrl = resolveEmailApiUrl(services)!;
     try {
       const msgs = await fetchMailpitMessages(apiUrl);
-      results.push({ name: 'Mailpit (optional)', ok: true, detail: `${msgs.length} message(s), API ${apiUrl}` });
+      results.push({ name: 'Mailpit (optional)', required: false, ok: true, detail: `${msgs.length} message(s), API ${apiUrl}` });
     } catch (e) {
       results.push({
-        name: 'Mailpit (optional)',
+        name: 'Mailpit (optional)', required: false,
         ok: false,
         detail: `${e instanceof Error ? e.message : e} — optional: docker compose -f .ghostrun/services/dev.compose.yml up -d mailpit`,
       });
@@ -286,10 +286,10 @@ export async function runServicesDoctor(services?: ProfileServices): Promise<Ser
     const hookPort = 8787;
     try {
       const res = await fetch(`http://127.0.0.1:${hookPort}/hooks/health`, { signal: AbortSignal.timeout(2000) });
-      results.push({ name: 'Hook catcher (optional)', ok: res.ok, detail: `http://127.0.0.1:${hookPort}` });
+      results.push({ name: 'Hook catcher (optional)', required: false, ok: res.ok, detail: `http://127.0.0.1:${hookPort}` });
     } catch {
       results.push({
-        name: 'Hook catcher (optional)',
+        name: 'Hook catcher (optional)', required: false,
         ok: false,
         detail: 'Not running — ghostrun services hook --daemon (optional)',
       });
@@ -304,11 +304,17 @@ export async function runServicesDoctor(services?: ProfileServices): Promise<Ser
     });
   }
   if (services?.mysql?.connectionSecret) {
-    try {
-      const prepared = prepareMysqlConnection(services.mysql.connectionSecret, services.mysql.tls);
-      results.push({ name: 'MySQL', ok: true, detail: prepared.tlsRequired ? 'Verified TLS configuration present (not a live connection check)' : 'Local fixture configuration present (not a live connection check)' });
-    } catch {
-      results.push({ name: 'MySQL', ok: false, detail: 'Missing or invalid MySQL connection/authentication configuration' });
+    const value = process.env[services.mysql.connectionSecret];
+    if (!value || isMysqlLoopbackUrl(value)) {
+      results.push({name:'MySQL fixture', ok:!!value, detail:value?'Connection secret env var set':'Connection secret env var missing'});
+    } else {
+      const state = await inspectMysqlRemote(services.mysql.connectionSecret, mysqlAccess);
+      results.push(
+        {name:'Remote MySQL host allowlisted',ok:state.allowed, detail:state.allowed?'Exact host and project policy accepted':'Policy, allowlist or TLS configuration refused'},
+        {name:'Remote MySQL CA source',ok:!!state.caSource,detail:state.caSource || 'not validated'},
+        {name:'Remote MySQL TLS',ok:state.tlsVerified,detail:state.tlsVerified?'on (verified chain, hostname and TLS 1.2/1.3)':'off or not verified'},
+        {name:'Remote MySQL read-only grants',ok:state.readonlyVerified,detail:state.readonlyVerified?'SELECT/USAGE only':state.refusedPrivileges?'MYSQL_NOT_READ_ONLY':'not verified'},
+      );
     }
   }
   return results;
@@ -372,9 +378,9 @@ export async function runDbQuery(
   sql: string,
   params: unknown[] = [],
   engine: DbEngine = 'postgres',
-  mysqlTls?: MysqlTlsConfig,
+  mysqlAccess?: MysqlAccessOptions,
 ): Promise<Record<string, unknown>[]> {
-  if (engine === 'mysql') return runMysqlReadOnlyQuery(connectionSecret, sql, params, mysqlTls);
+  if (engine === 'mysql') return runMysqlReadOnlyQuery(connectionSecret, sql, params, mysqlAccess);
   if (engine !== 'postgres') throw new Error('Invalid databaseEngine');
   return withPgClient(connectionSecret, async query => {
     const result = await query(sql, params);
@@ -388,10 +394,10 @@ export async function assertDbQuery(
   connectionSecret: string,
   sql: string,
   expected: string,
-  opts: { assertType?: DbAssertType; params?: unknown[]; engine?: DbEngine; mysqlTls?: MysqlTlsConfig } = {},
+  opts: { assertType?: DbAssertType; params?: unknown[]; engine?: DbEngine; mysqlAccess?: MysqlAccessOptions } = {},
 ): Promise<void> {
   const assertType = opts.assertType || 'scalar';
-  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine, opts.mysqlTls);
+  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine, opts.mysqlAccess);
   if (opts.engine === 'mysql') {
     const matches = assertType === 'empty' ? rows.length === 0 :
       assertType === 'count' ? /^\d+$/.test(expected) && rows.length === Number(expected) :
