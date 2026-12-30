@@ -2,13 +2,21 @@ namespace ghostrun_blood
 
 // Dedicated project storage; never touches the existing GhostRun .ghostrun directory.
 const PROJECT_MARKER: str = "{\"schemaVersion\":1,\"product\":\"ghostrun-blood\"}\n"
-const VERSION: str = "0.0.6"
+const VERSION: str = "0.0.7"
 
 struct Project { base: str, root: str, runs: str, suites: str }
 enum ProjectError { Invalid { detail: str } }
 
 @derive(std.Json)
 struct SavedSuite { schemaVersion: u64, name: str, flows: Vec<str> }
+
+@derive(std.Json)
+struct SuiteCase { kind: str, path: str }
+
+@derive(std.Json)
+struct MixedSuite { schemaVersion: u64, name: str, cases: Vec<SuiteCase> }
+
+struct RunContext { id: str, dir: str, started: u64 }
 
 @derive(std.Json)
 struct RunManifest {
@@ -170,17 +178,82 @@ fn load_suite(p: Project, name: str) -> SavedSuite needs { std.sys.Fs } fails { 
     saved
 }
 
+fn valid_mixed_cases(cases: [SuiteCase]) -> bool {
+    if cases.len() == 0 || cases.len() > 128 { return false }
+    let paths: Vec<str> = []
+    let browser: bool = false
+    for entry in cases {
+        if entry.kind != "api" && entry.kind != "browser" { return false }
+        if entry.kind == "browser" { browser = true }
+        paths.push(entry.path.clone())
+    }
+    browser && valid_flow_list(paths.view_of())
+}
+
+fn create_mixed_suite(p: Project, name: str, specs: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } {
+    if specs.len() == 0 || specs.len() > 128 { fail ProjectError.Invalid { detail: "Mixed suite requires 1–128 typed cases" } }
+    let cases: Vec<SuiteCase> = []
+    for spec in specs {
+        let col = spec.find(":") ?? fail ProjectError.Invalid { detail: "Use api:PATH or browser:PATH" }
+        let kind = spec[0..col].clone()
+        let path = spec[col+1..spec.len()].clone()
+        cases.push(SuiteCase { kind, path })
+    }
+    if !valid_mixed_cases(cases.view_of()) { fail ProjectError.Invalid { detail: "Invalid or duplicate case; mixed suite must contain at least one browser case" } }
+    for entry in cases {
+        let path = flow_path(p, entry.path)?
+        let content = read_private(path, 1024*1024)?
+        if entry.kind == "api" {
+            let _ = parse_flow(content) ?? fail ProjectError.Invalid { detail: "Invalid API case in mixed suite" }
+        } else {
+            let _ = browser_plan(content) ?? fail ProjectError.Invalid { detail: "Invalid browser case in mixed suite" }
+        }
+    }
+    let saved = MixedSuite { schemaVersion:2, name:name.clone(), cases }
+    write_private_new(suite_path(p,name)?, "${std.json.encode(saved)}\n")?
+    emit(std.json.encode(saved))?
+}
+
+fn load_mixed_suite(p: Project, name: str) -> MixedSuite needs { std.sys.Fs } fails { ProjectError } {
+    let text = read_private(suite_path(p,name)?,256*1024)?
+    let raw = std.json.Value.parse(text) ?? fail ProjectError.Invalid { detail: "Invalid mixed suite JSON" }
+    if !keys_ok(raw,["schemaVersion","name","cases"]) { fail ProjectError.Invalid { detail: "Unexpected mixed suite fields" } }
+    let entries = field(raw,"cases")
+    if !entries.is_array() || entries.len() == 0 || entries.len() > 128 { fail ProjectError.Invalid { detail: "Empty or oversized mixed suite" } }
+    for i in 0u64..entries.len() {
+        let entry = entries.at(i) ?? fail ProjectError.Invalid { detail: "Invalid mixed suite entry" }
+        if !keys_ok(entry,["kind","path"]) { fail ProjectError.Invalid { detail: "Invalid mixed suite entry fields" } }
+    }
+    let saved = std.json.decode<MixedSuite>(text) ?? fail ProjectError.Invalid { detail: "Invalid mixed suite manifest" }
+    if saved.schemaVersion != 2 || saved.name != name || !valid_mixed_cases(saved.cases.view_of()) { fail ProjectError.Invalid { detail: "Invalid mixed suite manifest fields" } }
+    saved
+}
+
+fn suite_schema(p: Project, name: str) -> u64 needs { std.sys.Fs } fails { ProjectError } {
+    let text = read_private(suite_path(p,name)?,256*1024)?
+    let raw = std.json.Value.parse(text) ?? fail ProjectError.Invalid { detail: "Invalid suite manifest" }
+    let version = field(raw,"schemaVersion").as_u64() ?? fail ProjectError.Invalid { detail: "Invalid suite schema" }
+    if version != 1 && version != 2 { fail ProjectError.Invalid { detail: "Unsupported suite schema" } }
+    version
+}
+
 fn list_suites(p: Project) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } {
-    let all: Vec<SavedSuite> = []
+    let out: str = "["
+    let first: bool = true
     let entries = std.sys.Fs.list(p.suites) ?? fail ProjectError.Invalid { detail: "Cannot list suites" }
     for entry in entries {
         if entry.kind != .File || !entry.name.ends_with(".json") { continue }
-        let name = entry.name[0..entry.name.len() - 5]
+        let name = entry.name[0..entry.name.len()-5]
         if !safe_name(name) { continue }
-        // Invalid config must surface explicitly, not disappear from the list.
-        all.push(load_suite(p, name)?)
+        // Keep the v1 wire format and validate all manifests, including v2.
+        let schema = suite_schema(p,name)?
+        let encoded = if schema == 1 { std.json.encode(load_suite(p,name)?) } else { std.json.encode(load_mixed_suite(p,name)?) }
+        if !first { out.push(",") }
+        out.push(encoded)
+        first = false
     }
-    emit(std.json.encode(all))?
+    out.push("]")
+    emit(out)?
 }
 
 fn run_id_ok(id: str) -> bool {
@@ -217,25 +290,48 @@ fn project_suite(p: Project, paths: [str]) -> SuiteResult needs { std.sys.Fs, ht
     SuiteResult { success: total > 0 && failed == 0, total, passed, failed, results, error: if total == 0 { "Empty suite" } else { "" }, junitPath: "junit.xml" }
 }
 
-fn persistent_run(p: Project, name: str, paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } fails { ProjectError } {
-    if !valid_flow_list(paths) { fail ProjectError.Invalid { detail: "Run requires a distinct list of at most 128 project-relative JSON paths" } }
+fn begin_run(p: Project) -> RunContext needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ProjectError } {
     let now = std.time.wall_ns()
     if now <= 0 { fail ProjectError.Invalid { detail: "System clock is invalid" } }
-    let start = now.to_u64() / 1_000_000
+    let started = now.to_u64()/1_000_000
     let random = std.sys.Random.bytes(16) ?? fail ProjectError.Invalid { detail: "OS randomness unavailable" }
-    let id: str = "r$start-${std.enc.hex_str(random.view_of())}"
-    let dir = run_dir(p, id)?
-    // Exclusive private directory creation prevents concurrent runs sharing evidence.
+    let id: str = "r$started-${std.enc.hex_str(random.view_of())}"
+    let dir = run_dir(p,id)?
     create_private_dir(dir)?
-    write_private_new(std.path.join(dir, "started"), "$id\n")?
-    let report = project_suite(p, paths)
-    let manifest = RunManifest { schemaVersion: 1, version: VERSION, runId: id.clone(), suiteName: name.clone(), startedAtMs: start, report }
-    write_private_new(std.path.join(dir, "junit.xml"), junit(manifest.report))?
-    write_private_new(std.path.join(dir, "manifest.json"), "${std.json.encode(manifest)}\n")?
-    // Completion is last, only after the two evidence files have been flushed.
-    write_private_new(std.path.join(dir, "complete"), "$id\n")?
+    write_private_new(std.path.join(dir,"started"),"$id\n")?
+    RunContext { id, dir, started }
+}
+
+fn finish_run(run: RunContext, name: str, move report: SuiteResult) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } {
+    let manifest = RunManifest { schemaVersion:1, version:VERSION, runId:run.id.clone(), suiteName:name.clone(), startedAtMs:run.started, report }
+    write_private_new(std.path.join(run.dir,"junit.xml"),junit(manifest.report))?
+    write_private_new(std.path.join(run.dir,"manifest.json"),"${std.json.encode(manifest)}\n")?
+    // Completion is last, only after both evidence files have been flushed.
+    write_private_new(std.path.join(run.dir,"complete"),"${run.id}\n")?
     emit(std.json.encode(manifest))?
     if manifest.report.success { 0 } else { 1 }
+}
+
+fn persistent_run(p: Project, name: str, paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } fails { ProjectError } {
+    if !valid_flow_list(paths) { fail ProjectError.Invalid { detail: "Run requires a distinct list of at most 128 project-relative JSON paths" } }
+    let run = begin_run(p)?
+    let report = project_suite(p,paths)
+    finish_run(run,name,move report)?
+}
+
+fn persistent_mixed_run(p: Project, tools: BrowserTools, saved: MixedSuite) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Env, http.Client } fails { ProjectError } {
+    let run = begin_run(p)?
+    let results: Vec<CaseResult> = []
+    let passed: u64 = 0
+    for i in 0u64..saved.cases.len() {
+        let entry = saved.cases[i]
+        let result = if entry.kind == "api" { project_run_file(p,entry.path) } else { browser_run_file(p,tools,entry.path,run.dir,i+1) }
+        if result.passed { passed += 1 }
+        results.push(move result)
+    }
+    let total = results.len()
+    let report = SuiteResult { success:total>0 && passed==total,total,passed,failed:total-passed,results,error:if total==0 {"Empty suite"} else {""},junitPath:"junit.xml" }
+    finish_run(run,saved.name,move report)?
 }
 
 fn report_consistent(r: SuiteResult) -> bool {
@@ -283,11 +379,11 @@ fn list_history(p: Project) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectE
 }
 
 fn is_project_command(cmd: str) -> bool {
-    cmd == "init" || cmd == "run" || cmd == "suite:create" || cmd == "suite:run" || cmd == "suite:list" || cmd == "history" || cmd == "show" || cmd == "browser:run" || cmd == "--help"
+    cmd == "init" || cmd == "run" || cmd == "suite:create" || cmd == "suite:create-mixed" || cmd == "suite:run" || cmd == "suite:list" || cmd == "history" || cmd == "show" || cmd == "browser:run" || cmd == "--help"
 }
 
 fn project_usage() needs { std.sys.Stdio } fails { ProjectError } {
-    emit("GhostRun Blood $VERSION (experimental)\ninit PROJECT\nrun PROJECT [FLOW_JSON ...]\nsuite:create PROJECT NAME FLOW_JSON ...\nsuite:run PROJECT NAME\nsuite:list PROJECT\nbrowser:run PROJECT NODE_ABS BRIDGE_ABS [FLOW_JSON ...]\nhistory PROJECT\nshow PROJECT RUN_ID\nAll flow paths are project-relative. Existing files and runs are never replaced.")?
+    emit("GhostRun Blood $VERSION (experimental)\ninit PROJECT\nrun PROJECT [FLOW_JSON ...]\nsuite:create PROJECT NAME FLOW_JSON ...\nsuite:create-mixed PROJECT NAME api:FLOW_JSON browser:FLOW_JSON ...\nsuite:run PROJECT NAME [NODE_ABS BRIDGE_ABS]\nsuite:list PROJECT\nbrowser:run PROJECT NODE_ABS BRIDGE_ABS [FLOW_JSON ...]\nhistory PROJECT\nshow PROJECT RUN_ID\nAll flow paths are project-relative. Existing files and runs are never replaced.")?
 }
 
 fn project_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.sys.Process, std.sys.Env } fails { ProjectError } {
@@ -303,9 +399,19 @@ fn project_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys
     if cmd == "run" { return persistent_run(p, "adhoc", args[2..args.len()])? }
     if cmd == "suite:create" && args.len() >= 4 { create_suite(p, args[2], args[3..args.len()])?; return 0 }
     if cmd == "suite:list" && args.len() == 2 { list_suites(p)?; return 0 }
-    if cmd == "suite:run" && args.len() == 3 {
-        let saved = load_suite(p, args[2])?
-        return persistent_run(p, saved.name, saved.flows.view_of())?
+    if cmd == "suite:create-mixed" && args.len() >= 4 { create_mixed_suite(p,args[2],args[3..args.len()])?; return 0 }
+    if cmd == "suite:run" && (args.len() == 3 || args.len() == 5) {
+        let schema = suite_schema(p,args[2])?
+        if schema == 1 && args.len() == 3 {
+            let saved = load_suite(p,args[2])?
+            return persistent_run(p,saved.name,saved.flows.view_of())?
+        }
+        if schema == 2 && args.len() == 5 {
+            let saved = load_mixed_suite(p,args[2])?
+            let tools = BrowserTools { node:trusted_program(args[3])?,bridge:trusted_program(args[4])? }
+            return persistent_mixed_run(p,tools,saved)?
+        }
+        fail ProjectError.Invalid { detail: "Mixed suites require explicit trusted Node and bridge arguments; API suites take only the name" }
     }
     if cmd == "history" && args.len() == 2 { list_history(p)?; return 0 }
     if cmd == "show" && args.len() == 3 { emit(std.json.encode(read_run(p, args[2])?))?; return 0 }

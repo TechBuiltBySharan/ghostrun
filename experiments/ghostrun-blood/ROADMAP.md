@@ -11,7 +11,8 @@ Track [issue #61](https://github.com/TechBuiltBySharan/ghostrun/issues/61). Keep
 | 0.0.6 | Typed extraction and reuse | Unique per-case scalar capture after assertion, same-origin body bindings and typed equality, preflight and expanded-size limits. |
 | Next | Explicit profiles and safer transport | Verify profiles with synthetic fixtures; no credentials or production traffic on unaudited Blood TLS. HTTPS via vetted transport only. |
 | 0.0.4 | Browser adapter first slice | Reuse Playwright with explicit local fixture, navigate/click/fill/assert, browser failure and screenshot evidence, browser absent/timeout fails; no auto-heal in CI. |
-| Next | Mixed named suites and browser driver contract | API/browser cases persist one suite result; document driver contract and compare real equivalent browser workloads before adding alternatives. |
+| 0.0.7 | Mixed named suites | Typed API/browser cases, repeatable one-report suite, stable screenshot indexing, legacy compatibility and failed independent case aggregation. |
+| Next | Browser driver contract | Compare real equivalent browser workloads before adding alternatives; verify cross-browser portability. |
 | Next | Usable integrations | CLI job artifacts and MCP/store bridge for deterministic Paperclip runs; clear security boundary, no model calls by default. |
 | Release candidate | Installable product | Clean Linux, Windows and macOS runs; reliable installation, documented constraints, package integrity and security audit; measure comparable features and persistent work. |
 | Release | Approve separately | No stable/npm/GitHub release until explicit owner decision after tested release candidate. |

@@ -120,27 +120,15 @@ fn browser_run_file(p: Project, tools: BrowserTools, relative: str, dir: str, in
 
 fn persistent_browser_run(p: Project, tools: BrowserTools, paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { ProjectError } {
     if !valid_flow_list(paths) { fail ProjectError.Invalid { detail: "Expected distinct project-relative browser flows" } }
-    let now = std.time.wall_ns()
-    if now <= 0 { fail ProjectError.Invalid { detail: "System clock invalid" } }
-    let start = now.to_u64()/1_000_000
-    let random = std.sys.Random.bytes(16) ?? fail ProjectError.Invalid { detail: "OS randomness unavailable" }
-    let id: str = "r$start-${std.enc.hex_str(random.view_of())}"
-    let dir = run_dir(p,id)?
-    create_private_dir(dir)?
-    write_private_new(std.path.join(dir,"started"),"$id\n")?
+    let run = begin_run(p)?
     let results: Vec<CaseResult> = []
     let passed: u64 = 0
     for i in 0u64..paths.len() {
-        let result = browser_run_file(p,tools,paths[i],dir,i+1)
+        let result = browser_run_file(p,tools,paths[i],run.dir,i+1)
         if result.passed { passed += 1 }
         results.push(move result)
     }
     let total = results.len()
     let report = SuiteResult { success: total>0 && passed==total, total, passed, failed:total-passed, results, error:if total==0 {"Empty suite"} else {""}, junitPath:"junit.xml" }
-    let manifest = RunManifest { schemaVersion:1,version:VERSION,runId:id.clone(),suiteName:"browser",startedAtMs:start,report }
-    write_private_new(std.path.join(dir,"junit.xml"),junit(manifest.report))?
-    write_private_new(std.path.join(dir,"manifest.json"),"${std.json.encode(manifest)}\n")?
-    write_private_new(std.path.join(dir,"complete"),"$id\n")?
-    emit(std.json.encode(manifest))?
-    if manifest.report.success {0} else {1}
+    finish_run(run,"browser",move report)?
 }

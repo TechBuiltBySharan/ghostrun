@@ -1,6 +1,6 @@
 Package {
     name: "ghostrun_blood"
-    version: "0.0.6"
+    version: "0.0.7"
     toolchain: "0.0.26"
     entry: "ghostrun_blood.main"
     deps: [

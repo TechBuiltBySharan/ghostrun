@@ -1,4 +1,4 @@
-# GhostRun Blood experiment (0.0.6)
+# GhostRun Blood experiment (0.0.7)
 
 **Research prototype, not a replacement for GhostRun.** The existing CLI, npm package, browser automation, and release workflow stay unchanged. This is an isolated Linux x86-64 native API runner pinned to Blood 0.0.26. The compiler is pre-alpha and its HTTPS/TLS/crypto are unaudited. No production traffic, credentials or HTTPS are supported here.
 
@@ -78,9 +78,24 @@ cd ..
 
 Supported browser steps: `navigate` (url), `click` (selector), `fill` (selector + value), `assert:text` (visible text), `assert:element` (visible selector), `assert:title` and `assert:url` (literal substring). 2–24 ordered steps; first navigation and final assertion required, complete same linear edges or no edges. All navigation targets must share one literal loopback origin. The adapter blocks other HTTP origins, all redirects, WebSockets, service workers and extra popups. No selector healing. This scope is a QA guard, not a security sandbox for hostile web content; the fixture must be trusted, and production sites are not supported.
 
-Browser runs share the native project history. A failure skips later steps, and a local page screenshot (when successfully captured) is written exclusively under that run as a PNG; no screenshot is required if browser startup failed. The native runner checks adapter exit, ordered IDs/statuses and any reported PNG. Missing browser, malformed evidence, timeouts and cross-origin requests fail closed. See [Browser driver decision](BROWSER-DRIVERS.md) for alternatives. API `run`/`suite:run` behavior remains separate, and old v0.0.3 histories remain readable.
+Browser runs share the native project history. A failure skips later steps, and a local page screenshot (when successfully captured) is written exclusively under that run as a PNG; no screenshot is required if browser startup failed. The native runner checks adapter exit, ordered IDs/statuses and any reported PNG. Missing browser, malformed evidence, timeouts and cross-origin requests fail closed. See [Browser driver decision](BROWSER-DRIVERS.md) for alternatives. API-only `run`/`suite:run` remains backwards compatible; use a typed mixed suite to combine API and browser cases. Old v0.0.3 histories remain readable.
 
 Run `python3 verify_browser.py ./ghostrun_blood` with Chromium installed for the real UI fixture. `--contract-only` tests invalid inputs, invalid adapter responses and actual missing-browser failures without downloading Chromium; it does **not** test real interactions.
+
+## Named mixed API/browser suites (0.0.7)
+
+A single named suite can run ordered independent API and browser flows and persist one outcome:
+
+```sh
+ghostrun-blood suite:create-mixed PROJECT smoke api:tests/health.json browser:tests/login.json api:tests/verify.json
+ghostrun-blood suite:run PROJECT smoke /absolute/path/to/node /absolute/path/to/browser/bridge.mjs
+ghostrun-blood suite:list PROJECT
+ghostrun-blood history PROJECT
+```
+
+Typed case entries are validated before saving (no execution). A v2 named suite manifest has ordered `cases` with `kind` and project-relative `path`; v1 API-only manifests keep their original format and invocation. At least one browser case is required for the mixed command (browser-only is also allowed). Paths must be distinct and safe; the suite is append-only and cannot overwrite a named suite. The Node/bridge paths are explicitly supplied every run, never stored or obtained from the suite file. Missing tools/invalid manifests are errors before execution, not green runs. Each entry reads the current flow file and validates it against its declared kind. Variables are scoped per case; no sharing browser cookies or API captures across cases.
+
+Cases execute in order; a failing case skips its own later steps but does not prevent other independent cases. The aggregate is green only when every case succeeds. JSON and JUnit share the same ordered cases; screenshots use the 1-based case index (e.g. `browser-2.png` for the second case), even when API cases precede browser cases. Timestamped separate runs, evidence verification, and exclusive append-only storage are shared across legacy and mixed modes. The present adapter launches a fresh browser per browser case; warm pooling, cross-case state and parallel execution are future work.
 
 ## Build and validate
 
@@ -93,7 +108,7 @@ blood check
 blood test
 blood lint
 blood build -o ghostrun_blood
-./ghostrun_blood --version     # 0.0.6
+./ghostrun_blood --version     # 0.0.7
 python3 verify.py ./ghostrun_blood
 python3 verify_project.py ./ghostrun_blood
 ```
