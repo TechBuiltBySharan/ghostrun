@@ -487,8 +487,8 @@ The example below shows all supported action types:
 | `webhook:assert` | `path` or `variable` | `assertions` or `value`+`expected` | Assert JSON fields on webhook body |
 | `assert:webhook-signature` | `secretSecret` or `secret` | `header`, `algorithm`, `prefix`, `path` | Verify HMAC signature (Razorpay, Meta, etc.) |
 | `services:seed` | — | — | Run SQL fixtures from `profile.services.postgres.fixtures` |
-| `db:query` | `value` or `sql` | `params`, `variable` | Query Postgres; stores JSON rows in variable |
-| `db:assert` | `value` or `sql`, `expected` | `assertType`, `params` | SQL assertion (`scalar`, `count`, `empty`, `contains`) |
+| `db:query` | `value` or `sql` | `params`, `variable`, `databaseEngine` | Query PostgreSQL; experimental local MySQL fixture support on this branch only |
+| `db:assert` | `value` or `sql`, `expected` | `assertType`, `params`, `databaseEngine` | SQL assertion (`scalar`, `count`, `empty`, `contains`) |
 
 ---
 
@@ -624,6 +624,7 @@ Profiles are stored as JSON files under `.ghostrun/profiles/<name>.json`.
 | `services.email` | object | **Optional** — Mailpit config for magic-link flows |
 | `services.webhook` | object | **Optional** — local hook catcher |
 | `services.postgres` | object | **Optional** — SQL fixture connection + files |
+| `services.mysql` | object | **Experimental / branch only** — read-only loopback test fixture; raw SQL and bound `?` parameters. No production database support. |
 
 See `templates/ghostrun-profile-staging-minimal.json` (creds only), `templates/ghostrun-profile-staging-otp-example.json` (phone OTP), and `templates/ghostrun-profile-staging-example.json` (with optional services).
 

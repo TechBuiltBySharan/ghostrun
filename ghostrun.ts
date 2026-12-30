@@ -58,6 +58,7 @@ import {
   runServicesDoctor,
   runSqlFixtures,
   runDbQuery,
+  resolveDbService,
   assertDbQuery,
   assertWebhookPayload,
   verifyWebhookSignature,
@@ -3821,13 +3822,14 @@ async function executeAction(page: import('playwright').Page | null, action: str
 
     case 'db:query': {
       if (!ctx) throw new Error('db:query requires execution context');
-      const pg = ctx.profileServices?.postgres;
-      if (!pg?.connectionSecret) throw new Error('db:query requires profile.services.postgres.connectionSecret');
-      const sql = resolveVarsDeep((node.value as string) || (node.sql as string) || '', ctx) as string;
-      if (!sql) throw new Error('db:query requires value or sql field');
+      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const sql = engine === 'mysql'
+        ? (typeof node.sql === 'string' ? node.sql : '')
+        : resolveVarsDeep((node.value as string) || (node.sql as string) || '', ctx) as string;
+      if (!sql) throw new Error(engine === 'mysql' ? 'MySQL fixture db:query requires raw sql and bound params' : 'db:query requires value or sql field');
       const paramsRaw = (node.params as unknown[]) || [];
       const params = paramsRaw.map(p => resolveVarsDeep(p, ctx));
-      const rows = await runDbQuery(pg.connectionSecret, sql, params);
+      const rows = await runDbQuery(connectionSecret, sql, params, engine);
       const varName = (node.variable as string) || 'queryResult';
       ctx.variables[varName] = JSON.stringify(rows);
       ctx.variables[`${varName}Count`] = String(rows.length);
@@ -3835,21 +3837,23 @@ async function executeAction(page: import('playwright').Page | null, action: str
         const firstVal = Object.values(rows[0])[0];
         ctx.variables[`${varName}Scalar`] = firstVal === null || firstVal === undefined ? '' : String(firstVal);
       }
-      (node as Record<string, unknown>).__extracted = { variable: varName, value: JSON.stringify(rows).slice(0, 200) };
+      if (engine === 'postgres') (node as Record<string, unknown>).__extracted = { variable: varName, value: JSON.stringify(rows).slice(0, 200) };
+      else if (rows.length === 0) ctx.variables[`${varName}Scalar`] = '';
       break;
     }
 
     case 'db:assert': {
       if (!ctx) throw new Error('db:assert requires execution context');
-      const pg = ctx.profileServices?.postgres;
-      if (!pg?.connectionSecret) throw new Error('db:assert requires profile.services.postgres.connectionSecret');
-      const sql = resolveVarsDeep((node.value as string) || (node.sql as string) || '', ctx) as string;
-      if (!sql) throw new Error('db:assert requires value or sql field');
+      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const sql = engine === 'mysql'
+        ? (typeof node.sql === 'string' ? node.sql : '')
+        : resolveVarsDeep((node.value as string) || (node.sql as string) || '', ctx) as string;
+      if (!sql) throw new Error(engine === 'mysql' ? 'MySQL fixture db:assert requires raw sql and bound params' : 'db:assert requires value or sql field');
       const expected = resolveVarsDeep((node.expected as string) || '', ctx) as string;
       const assertType = ((node.assertType as string) || (node.assert as string) || 'scalar') as import('./service-bridge').DbAssertType;
       const paramsRaw = (node.params as unknown[]) || [];
       const params = paramsRaw.map(p => resolveVarsDeep(p, ctx));
-      await assertDbQuery(pg.connectionSecret, sql, expected, { assertType, params });
+      await assertDbQuery(connectionSecret, sql, expected, { assertType, params, engine });
       break;
     }
 
@@ -11097,7 +11101,8 @@ async function runDoctor() {
   if (activeProfileObj?.services && (
     isEmailBridgeEnabled(activeProfileObj.services) ||
     activeProfileObj.services.webhook ||
-    activeProfileObj.services.postgres?.connectionSecret
+    activeProfileObj.services.postgres?.connectionSecret ||
+    activeProfileObj.services.mysql?.connectionSecret
   )) {
     const svcResults = await runServicesDoctor(activeProfileObj.services);
     for (const r of svcResults) {
