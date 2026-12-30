@@ -1,6 +1,6 @@
 Package {
     name: "phantom_blood"
-    version: "0.0.2"
+    version: "0.0.3"
     toolchain: "0.0.26"
     entry: "phantom_blood.main"
     deps: [

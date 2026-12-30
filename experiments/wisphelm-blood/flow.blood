@@ -1,0 +1,412 @@
+namespace phantom_blood
+
+// The normalized plan is deliberately a narrow compatibility subset of GhostRun's
+// browser adapter, not arbitrary CSS, JS, CDP or navigation. First step is the
+// one trusted loopback fixture; all following operations are fixed typed actions.
+struct BrowserStep { id: str, kind: str, url: str, selector: str, value: str }
+struct BrowserPlan { name: str, origin: str, steps: Vec<BrowserStep> }
+
+@derive(std.Json)
+struct BrowserStepResult { index: u64, id: str, action: str, status: str, durationMs: u64, httpStatus: u64 = 0, error: str = "" }
+@derive(std.Json)
+struct BrowserFlowResult { name: str, passed: bool, error: str, durationMs: u64, steps: Vec<BrowserStepResult>, screenshot: str = "" }
+
+fn literal(text: str, max: u64) -> bool {
+    if text.len() > max || text.contains("{{") { return false }
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b < 32u8 || b == 127u8 { return false }
+    }
+    true
+}
+
+fn simple_id(text: str) -> bool {
+    if text.is_empty() || text.len() > 64 { return false }
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+        let digit = b >= '0' && b <= '9'
+        if !alpha && !(i > 0 && (digit || b == '-')) { return false }
+    }
+    true
+}
+
+fn id_selector(value: str) -> bool {
+    value.starts_with("#") && simple_id(value[1..value.len()])
+}
+
+fn field_string(v: std.json.Value, key: str) -> str fails { ProbeError } {
+    unique(v, key)?.as_str() ?? fail ProbeError.Invalid
+}
+
+fn exact_keys(v: std.json.Value, keys_expected: [str]) -> bool {
+    match v {
+        .Object { keys, .. } => {
+            if keys.len() != keys_expected.len { return false }
+            if !object_unique(v) { return false }
+            for k in keys_expected {
+                if !has(v,k) { return false }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+fn parse_browser_plan(text: str) -> BrowserPlan fails { ProbeError } {
+    if text.is_empty() || text.len() > 16384 { fail ProbeError.Invalid }
+    let plan = std.json.Value.parse(text) ?? fail ProbeError.Invalid
+    if !exact_keys(plan,["name","origin","steps"]) { fail ProbeError.Invalid }
+    let name = field_string(plan,"name")?
+    let origin = field_string(plan,"origin")?
+    let prefix = "http://127.0.0.1:"
+    if name.is_empty() || !literal(name,128) || !origin.starts_with(prefix) || origin.len() > 22 { fail ProbeError.Invalid }
+    let port = std.num.parse_u64(origin[prefix.len()..origin.len()]) ?? fail ProbeError.Invalid
+    if port == 0 || port > 65535 || "$prefix$port" != origin { fail ProbeError.Invalid }
+    let rows = unique(plan,"steps")?
+    if !rows.is_array() || rows.len() < 2 || rows.len() > 24 { fail ProbeError.Invalid }
+    let steps: Vec<BrowserStep> = []
+    let ids: Vec<str> = []
+    for i in 0u64..rows.len() {
+        let row = rows.at(i) ?? fail ProbeError.Invalid
+        if !exact_keys(row,["id","kind","url","selector","value"]) { fail ProbeError.Invalid }
+        let id = field_string(row,"id")?
+        let kind = field_string(row,"kind")?
+        let url = field_string(row,"url")?
+        let selector = field_string(row,"selector")?
+        let value = field_string(row,"value")?
+        if !simple_id(id) || ids.contains(id) || !literal(value,256) { fail ProbeError.Invalid }
+        if i == 0 {
+            if kind != "navigate" || (url != "$origin/index" && url != "$origin/redirect") || !selector.is_empty() || !value.is_empty() { fail ProbeError.Invalid }
+        } else {
+            if !url.is_empty() { fail ProbeError.Invalid }
+            if kind == "fill" {
+                if !id_selector(selector) { fail ProbeError.Invalid }
+            } else if kind == "click" || kind == "assert:element" {
+                if !id_selector(selector) || !value.is_empty() { fail ProbeError.Invalid }
+            } else if kind == "assert:text" || kind == "assert:title" || kind == "assert:url" {
+                if !selector.is_empty() || value.is_empty() { fail ProbeError.Invalid }
+            } else { fail ProbeError.Invalid }
+        }
+        ids.push(id.clone())
+        steps.push(BrowserStep { id,kind,url,selector,value })
+    }
+    if !steps[steps.len()-1].kind.starts_with("assert:") { fail ProbeError.Invalid }
+    BrowserPlan { name, origin, steps }
+}
+
+struct FlowGuard {
+    origin: str,
+    target: str,
+    next_id: u64 = 1,
+    pending: Vec<u64> = [],
+    document_requested: bool = false,
+    document_ok: bool = false,
+    blocked: bool = false,
+}
+
+fn transport_send(mut conn: http.WsConn, id: u64, method: str, params: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    let message = "{\"id\":$id,\"method\":${std.json.encode(method)},\"params\":$params}"
+    conn.send_text(message, deadline) ?? fail ProbeError.Transport
+}
+
+fn next_request_id(mut guard: FlowGuard) -> u64 {
+    let id = guard.next_id
+    guard.next_id += 1
+    id
+}
+
+fn paused_request(mut conn: http.WsConn, mut guard: FlowGuard, params: std.json.Value, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    if !object_unique(params) { fail ProbeError.Protocol }
+    let request_id = field_string(params,"requestId")?
+    if request_id.is_empty() || request_id.len() > 256 { fail ProbeError.Protocol }
+    let request_value = unique(params,"request")?
+    let url = field_string(request_value,"url")?
+    let method = field_string(request_value,"method")?
+    let kind = field_string(params,"resourceType")?
+    let accepted: bool = false
+    if !guard.blocked && method == "GET" && !has(params,"redirectedRequestId") {
+        if !guard.document_requested && kind == "Document" && url == guard.target {
+            guard.document_requested = true
+            accepted = true
+        } else if guard.document_requested && (kind == "Other" || kind == "Image") && url == "${guard.origin}/favicon.ico" {
+            accepted = true
+        }
+    }
+    let id = next_request_id(mut guard)
+    guard.pending.push(id)
+    let encoded = std.json.encode(request_id)
+    if accepted {
+        transport_send(mut conn,id,"Fetch.continueRequest","{\"requestId\":$encoded}",deadline)?
+    } else {
+        guard.blocked = true
+        transport_send(mut conn,id,"Fetch.failRequest","{\"requestId\":$encoded,\"errorReason\":\"BlockedByClient\"}",deadline)?
+    }
+}
+
+fn observe_document(mut guard: FlowGuard, params: std.json.Value) fails { ProbeError } {
+    let kind = field_string(params,"type")?
+    if kind != "Document" { return }
+    let response = unique(params,"response")?
+    let url = field_string(response,"url")?
+    let status = unique(response,"status")?.as_u64() ?? fail ProbeError.Protocol
+    if url != guard.target { guard.blocked = true; return }
+    guard.document_ok = status >= 200 && status < 300
+}
+
+fn flow_rpc(mut conn: http.WsConn, mut guard: FlowGuard, method: str, params: str, deadline: u64) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    let wanted = next_request_id(mut guard)
+    transport_send(mut conn,wanted,method,params,deadline)?
+    let reply: Option<std.json.Value> = .None
+    for _ in 0u64..512u64 {
+        if std.sys.Clock.now() >= deadline { fail ProbeError.Transport }
+        let next = conn.next_event(deadline) ?? fail ProbeError.Transport
+        let .Some(ev) = move next else { fail ProbeError.Transport }
+        match move ev {
+            http.WsEvent.Message(http.WsMessage.Text(text)) => {
+                let v = std.json.Value.parse(text) ?? fail ProbeError.Protocol
+                if !object_unique(v) { fail ProbeError.Protocol }
+                if has(v,"id") {
+                    let rid = unique(v,"id")?.as_u64() ?? fail ProbeError.Protocol
+                    if has(v,"error") || has(v,"method") { if guard.blocked { fail ProbeError.Origin }; fail ProbeError.Protocol }
+                    let result = unique(v,"result")?
+                    if !object_unique(result) { fail ProbeError.Protocol }
+                    if rid == wanted {
+                        if reply.is_some() { fail ProbeError.Protocol }
+                        reply = .Some(move result)
+                    } else {
+                        let found = for i in 0u64..guard.pending.len() {
+                            if guard.pending[i] == rid {
+                                let _ = guard.pending.remove_copy(i) ?? fail ProbeError.Protocol
+                                break true
+                            }
+                        } else { false }
+                        if !found { fail ProbeError.Protocol }
+                    }
+                } else {
+                    let event = field_string(v,"method")?
+                    if has(v,"result") || has(v,"error") || event.is_empty() { fail ProbeError.Protocol }
+                    if event == "Fetch.requestPaused" {
+                        paused_request(mut conn,mut guard,unique(v,"params")?,deadline)?
+                    } else if event == "Network.responseReceived" {
+                        observe_document(mut guard,unique(v,"params")?)?
+                    }
+                }
+            },
+            http.WsEvent.Ping(_) | http.WsEvent.Pong(_) => (),
+            _ => fail ProbeError.Transport,
+        }
+        if guard.pending.is_empty() {
+            if guard.blocked { fail ProbeError.Origin }
+            if reply is .Some(result) { return result.clone() }
+        }
+    }
+    fail ProbeError.Protocol
+}
+
+fn eval_json(mut conn: http.WsConn, mut guard: FlowGuard, expression: str, deadline: u64) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    // All expression producers below are fixed and use JSON encoding only for typed literals.
+    let params = "{\"expression\":${std.json.encode(expression)},\"returnByValue\":true}"
+    let data = flow_rpc(mut conn,mut guard,"Runtime.evaluate",params,deadline)?
+    if has(data,"exceptionDetails") { fail ProbeError.Action }
+    let res = unique(data,"result")?
+    if field_string(res,"type")? != "string" { fail ProbeError.Protocol }
+    std.json.Value.parse(field_string(res,"value")?) ?? fail ProbeError.Protocol
+}
+
+fn state(mut conn: http.WsConn, mut guard: FlowGuard, deadline: u64) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    eval_json(mut conn,mut guard,"JSON.stringify({href:document.URL,ready:document.readyState})",deadline)?
+}
+
+fn require_location(mut conn: http.WsConn, mut guard: FlowGuard, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    let v = state(mut conn,mut guard,deadline)?
+    if field_string(v,"href")? != guard.target || !guard.document_ok { fail ProbeError.Origin }
+}
+
+fn navigate_step(mut conn: http.WsConn, mut guard: FlowGuard, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    let target = guard.target.clone()
+    let nav = flow_rpc(mut conn,mut guard,"Page.navigate","{\"url\":${std.json.encode(target)}}",deadline)?
+    if has(nav,"errorText") {
+        let err = field_string(nav,"errorText")?
+        if !err.is_empty() { fail ProbeError.Navigate }
+    }
+    if field_string(nav,"frameId")?.is_empty() { fail ProbeError.Navigate }
+    loop {
+        if std.sys.Clock.now() >= deadline { fail ProbeError.NotReady }
+        let v = state(mut conn,mut guard,deadline)?
+        let href = field_string(v,"href")?
+        let ready = field_string(v,"ready")?
+        if href == target && ready == "complete" && guard.document_ok && guard.document_requested { return }
+        if href != target && href != "about:blank" { fail ProbeError.Origin }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+const VISIBLE_JS: str = "const visible=e=>{if(!e)return false;const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility==='visible'&&s.display!=='none';};"
+
+fn click_step(mut conn: http.WsConn, mut guard: FlowGuard, selector: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    let encoded = std.json.encode(selector)
+    let expression = "(()=>{$VISIBLE_JS const es=document.querySelectorAll($encoded),e=es[0];if(es.length!==1||!visible(e)||e.disabled)return JSON.stringify({ok:false});e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;const hit=document.elementFromPoint(x,y);return JSON.stringify({ok:!!hit&&(hit===e||e.contains(hit)),x,y});})()"
+    let v = eval_json(mut conn,mut guard,expression,deadline)?
+    if !(unique(v,"ok")?.as_bool() ?? false) { fail ProbeError.Action }
+    let x = unique(v,"x")?.as_f64() ?? fail ProbeError.Action
+    let y = unique(v,"y")?.as_f64() ?? fail ProbeError.Action
+    if x < 0.0 || x > 4096.0 || y < 0.0 || y > 4096.0 { fail ProbeError.Action }
+    let coords = "\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":\"left\",\"clickCount\":1"
+    let _ = flow_rpc(mut conn,mut guard,"Input.dispatchMouseEvent","{\"type\":\"mousePressed\",$coords}",deadline)?
+    let _ = flow_rpc(mut conn,mut guard,"Input.dispatchMouseEvent","{\"type\":\"mouseReleased\",$coords}",deadline)?
+}
+
+fn fill_step(mut conn: http.WsConn, mut guard: FlowGuard, selector: str, value: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    let s = std.json.encode(selector)
+    let expression = "(()=>{$VISIBLE_JS const es=document.querySelectorAll($s),e=es[0];if(es.length!==1||!visible(e)||!(e instanceof HTMLInputElement)||e.type!=='text'||e.disabled||e.readOnly)return JSON.stringify(false);e.focus();e.select();return JSON.stringify(document.activeElement===e);})()"
+    let focused = eval_json(mut conn,mut guard,expression,deadline)?
+    if !(focused.as_bool() ?? false) { fail ProbeError.Action }
+    if value.is_empty() {
+        let _ = flow_rpc(mut conn,mut guard,"Input.dispatchKeyEvent","{\"type\":\"rawKeyDown\",\"key\":\"Backspace\",\"code\":\"Backspace\",\"windowsVirtualKeyCode\":8}",deadline)?
+        let _ = flow_rpc(mut conn,mut guard,"Input.dispatchKeyEvent","{\"type\":\"keyUp\",\"key\":\"Backspace\",\"code\":\"Backspace\",\"windowsVirtualKeyCode\":8}",deadline)?
+    } else {
+        let _ = flow_rpc(mut conn,mut guard,"Input.insertText","{\"text\":${std.json.encode(value)}}",deadline)?
+    }
+    let wanted = std.json.encode(value)
+    let matches = eval_json(mut conn,mut guard,"JSON.stringify(document.querySelector($s)?.value===$wanted)",deadline)?
+    if !(matches.as_bool() ?? false) { fail ProbeError.Action }
+}
+
+fn assert_step(mut conn: http.WsConn, mut guard: FlowGuard, step: BrowserStep, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    let wanted = std.json.encode(step.value)
+    let s = std.json.encode(step.selector)
+    let expression = if step.kind == "assert:title" {
+        "JSON.stringify(document.title.toLowerCase().includes($wanted.toLowerCase()))"
+    } else if step.kind == "assert:url" {
+        "JSON.stringify(document.URL.includes($wanted))"
+    } else if step.kind == "assert:element" {
+        "(()=>{$VISIBLE_JS const es=document.querySelectorAll($s);return JSON.stringify(es.length===1&&visible(es[0]));})()"
+    } else if step.kind == "assert:text" {
+        "(()=>{$VISIBLE_JS return JSON.stringify(Array.from(document.querySelectorAll('body *')).some(e=>e.children.length===0&&visible(e)&&e.innerText.includes($wanted)));})()"
+    } else { fail ProbeError.Invalid }
+    loop {
+        // Preserve a small guard margin; a timed-out transport never becomes a passing assertion.
+        if std.sys.Clock.now() + 50_000_000u64 >= deadline { fail ProbeError.Assertion }
+        let got = eval_json(mut conn,mut guard,expression,deadline)?
+        if got.as_bool() ?? false { return }
+        if step.kind == "assert:title" || step.kind == "assert:url" { fail ProbeError.Assertion }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+fn elapsed(start: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= start { (now-start)/1_000_000 } else { 0 }
+}
+
+fn step_result(step: BrowserStep, index: u64, status: str, err: str, millis: u64) -> BrowserStepResult {
+    BrowserStepResult { index, id:step.id.clone(), action:step.kind.clone(), status:status.clone(), error:err.clone(), durationMs:millis }
+}
+
+fn skipped_result(plan: BrowserPlan, reason: str, duration: u64) -> BrowserFlowResult {
+    let steps: Vec<BrowserStepResult> = []
+    for i in 0u64..plan.steps.len() {
+        if i==0 { steps.push(step_result(plan.steps[i],i+1,"failed",reason,0)) }
+        else { steps.push(step_result(plan.steps[i],i+1,"skipped","Previous step failed",0)) }
+    }
+    BrowserFlowResult { name:plan.name.clone(), passed:false, error:reason.clone(), durationMs:duration, steps }
+}
+
+fn capture_failure(mut conn: http.WsConn, mut guard: FlowGuard, owned: OwnedPaths) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
+    if guard.blocked || !guard.document_ok { fail ProbeError.Origin }
+    let deadline = http.read_deadline(std.sys.Clock.now(),3000)
+    require_location(mut conn,mut guard,deadline)?
+    let data = flow_rpc(mut conn,mut guard,"Page.captureScreenshot","{\"format\":\"png\",\"captureBeyondViewport\":false}",deadline)?
+    let encoded = field_string(data,"data")?
+    if encoded.len() > 6_990_508 { fail ProbeError.Action }
+    let png = std.enc.base64_decode_vec(encoded,.Standard) ?? fail ProbeError.Action
+    if png.len() < 8 || png.len() > 5*1024*1024 { fail ProbeError.Action }
+    let magic: [u8;8] = [137,80,78,71,13,10,26,10]
+    for i in 0u64..8u64 { if png[i] != magic[i] { fail ProbeError.Action } }
+    let path = std.path.join(owned.run,"failure.png")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384) ?? fail ProbeError.Action
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd,png.view_of()) ?? fail ProbeError.Action
+    std.sys.Fs.sync(fd,.Stable) ?? fail ProbeError.Action
+    "${owned.leaf}/failure.png"
+}
+
+struct OwnedPaths { run: str, leaf: str }
+
+fn execute_browser_flow(ws: str, paths: OwnedPaths, plan: BrowserPlan) -> BrowserFlowResult
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ProbeError } {
+    let begin = std.sys.Clock.now()
+    let config = http.WsDialConfig { allow_insecure:true, allow_private_ips:true, connect_timeout_ms:1500, client:http.WsClientConfig {max_frame_bytes:7*1024*1024,max_message_bytes:7*1024*1024,max_header_bytes:8192} }
+    let conn = http.WsConn.connect(ws,[],.None,config) ?? fail ProbeError.Connect
+    defer conn.close(http.WsClose.normal(),200)
+    let guard = FlowGuard { origin:plan.origin.clone(), target:plan.steps[0].url.clone() }
+    let deadline = http.read_deadline(begin,3000)
+    let _ = flow_rpc(mut conn,mut guard,"Page.enable","{}",deadline)?
+    let _ = flow_rpc(mut conn,mut guard,"Emulation.setDeviceMetricsOverride","{\"width\":800,\"height\":600,\"deviceScaleFactor\":1,\"mobile\":false}",deadline)?
+    let _ = flow_rpc(mut conn,mut guard,"Network.enable","{}",deadline)?
+    let _ = flow_rpc(mut conn,mut guard,"Network.setBypassServiceWorker","{\"bypass\":true}",deadline)?
+    let _ = flow_rpc(mut conn,mut guard,"Fetch.enable","{\"patterns\":[{\"urlPattern\":\"*\",\"requestStage\":\"Request\"}]}",deadline)?
+    let case_deadline = http.read_deadline(begin,20_000)
+    let steps: Vec<BrowserStepResult> = []
+    let failure: str = ""
+    let screenshot: str = ""
+    for i in 0u64..plan.steps.len() {
+        let s = plan.steps[i]
+        if !failure.is_empty() {
+            steps.push(step_result(s,i+1,"skipped","Previous step failed",0))
+            continue
+        }
+        let started = std.sys.Clock.now()
+        let budget = http.read_deadline(started,if s.kind=="navigate" {5000} else {3000})
+        let dl = if budget < case_deadline {budget} else {case_deadline}
+        let result = try {
+            if s.kind == "navigate" { navigate_step(mut conn,mut guard,dl)? }
+            else if s.kind == "fill" { fill_step(mut conn,mut guard,s.selector,s.value,dl)? }
+            else if s.kind == "click" { click_step(mut conn,mut guard,s.selector,dl)? }
+            else { assert_step(mut conn,mut guard,s,dl)? }
+            require_location(mut conn,mut guard,dl)?
+            ""
+        } catch { e => stage(e) }
+        if result.is_empty() {
+            steps.push(step_result(s,i+1,"passed","",elapsed(started)))
+        } else {
+            failure = result.clone()
+            steps.push(step_result(s,i+1,"failed",result,elapsed(started)))
+            if !guard.blocked && guard.document_ok && (result=="browser_assertion_failed" || result=="browser_action_failed") {
+                screenshot = capture_failure(mut conn,mut guard,paths) ?? ""
+            }
+        }
+    }
+    BrowserFlowResult { name:plan.name.clone(), passed:failure.is_empty(), error:failure, durationMs:elapsed(begin), steps, screenshot }
+}
+
+fn owned_flow(launch: LaunchInput, plan: BrowserPlan) -> BrowserFlowResult
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } {
+    let start = std.sys.Clock.now()
+    try {
+        let owned = start_owned(launch)?
+        let OwnedBrowser { child, ws, run, leaf } = move owned
+        defer child.abort()
+        execute_browser_flow(ws,OwnedPaths{run,leaf},plan)?
+    } catch { e => skipped_result(plan,stage(e),elapsed(start)) }
+}
+
+test "normalized browser plan rejects arbitrary scripts selectors and origins" {
+    let plan = parse_browser_plan("{\"name\":\"fixture\",\"origin\":\"http://127.0.0.1:1234\",\"steps\":[{\"id\":\"go\",\"kind\":\"navigate\",\"url\":\"http://127.0.0.1:1234/index\",\"selector\":\"\",\"value\":\"\"},{\"id\":\"ok\",\"kind\":\"assert:element\",\"url\":\"\",\"selector\":\"#result\",\"value\":\"\"}]}")?
+    assert plan.steps.len()==2
+    assert !id_selector("#result,body")
+    assert !id_selector("#x\\n")
+}

@@ -61,3 +61,13 @@ jobs:
         run: python3 verify.py ./phantom-blood --chrome "$WISPHELM_CHROME"
       - name: Verify native-owned Chromium launch, discovery, and process cleanup
         run: python3 verify_owned.py ./phantom-blood --chrome "$WISPHELM_CHROME"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+      - name: Install only the lockfile-pinned reference Playwright test dependency
+        working-directory: experiments/wisphelm-blood/reference
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify shared native and Playwright seven-step fixture parity with sandbox enabled
+        run: python3 verify_flow.py ./phantom-blood --chrome "$WISPHELM_CHROME" --reference-node "$(command -v node)"

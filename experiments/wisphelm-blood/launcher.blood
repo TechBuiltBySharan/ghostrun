@@ -115,14 +115,18 @@ fn wait_for_debug(mut child: std.sys.IoChild, profile: str) -> DebugIdentity
 
 struct OwnedInput { chrome: str, base: str, fixture: str, expected: str }
 
-fn owned_probe(input: OwnedInput) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client }
+struct LaunchInput { chrome: str, base: str }
+struct OwnedBrowser { child: std.sys.IoChild, ws: str, run: str, leaf: str }
+
+fn start_owned(input: LaunchInput) -> OwnedBrowser
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client }
     fails { ProbeError } {
     let chrome = input.chrome.clone()
     let base = input.base.clone()
     if !(std.os.target() is .Linux) || !private_root(base) || !trusted_browser_path(chrome) { fail ProbeError.Profile }
     let nonce = std.sys.Random.bytes(16) ?? fail ProbeError.Profile
-    let run = std.path.join(base, "wisphelm-${std.enc.hex_str(nonce.view_of())}")
+    let leaf = "wisphelm-${std.enc.hex_str(nonce.view_of())}"
+    let run = std.path.join(base, leaf)
     std.sys.Fs.create_dir_mode(run, 448) ?? fail ProbeError.Profile
     if !private_root(run) { fail ProbeError.Profile }
     let profile = std.path.join(run, "profile")
@@ -147,7 +151,7 @@ fn owned_probe(input: OwnedInput) -> bool
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(cmd, opts) ?? fail ProbeError.Launch
     // Consumes and reaps the owned group on success and every failure path.
-    defer child.abort()
+    errdefer child.abort()
     let leader = child.pid()
     if leader <= 1u32 { fail ProbeError.Launch }
     // Private diagnostic marker enables the harness to verify only this group.
@@ -163,6 +167,15 @@ fn owned_probe(input: OwnedInput) -> bool
     let ws = blank_page(pages, identity.port)?
     let exited = child.try_wait() ?? fail ProbeError.Launch
     if exited.is_some() { fail ProbeError.Launch }
+    OwnedBrowser { child: move child, ws, run, leaf }
+}
+
+fn owned_probe(input: OwnedInput) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client }
+    fails { ProbeError } {
+    let owned = start_owned(LaunchInput { chrome: input.chrome.clone(), base: input.base.clone() })?
+    let OwnedBrowser { child, ws, run: _, leaf: _ } = move owned
+    defer child.abort()
     probe(ws, input.fixture, input.expected)?
 }
 

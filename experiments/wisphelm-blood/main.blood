@@ -5,7 +5,7 @@ namespace phantom_blood
 // and a trusted inert HTTP fixture. All CDP methods and JS expressions are fixed.
 
 @derive(Copy)
-enum ProbeError { Invalid, Connect, Transport, Protocol, Navigate, NotReady, TitleMismatch, Profile, Binary, Launch, Discovery }
+enum ProbeError { Invalid, Connect, Transport, Protocol, Navigate, NotReady, TitleMismatch, Profile, Binary, Launch, Discovery, Origin, Action, Assertion }
 
 @derive(std.Json)
 struct Evidence {
@@ -168,15 +168,30 @@ fn stage(e: ProbeError) -> str {
         .Binary => "browser_version_invalid",
         .Launch => "browser_launch_failed",
         .Discovery => "owned_discovery_failed",
+        .Origin => "fixture_origin_violation",
+        .Action => "browser_action_failed",
+        .Assertion => "browser_assertion_failed",
     }
+}
+
+fn invalid_cli() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("{\"passed\":false,\"stage\":\"invalid_input\",\"durationMs\":0}\n") ?? return 2
+    2
 }
 
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--version" {
-            std.sys.Stdio.write_out("0.0.2\n") ?? return 2
+            std.sys.Stdio.write_out("0.0.3\n") ?? return 2
             return 0
+        }
+        if args.len() == 4 && args[0] == "owned-flow" {
+            if !private_root(args[2]) || !trusted_browser_path(args[1]) { return invalid_cli() }
+            let plan = parse_browser_plan(args[3]) ?? return invalid_cli()
+            let report = owned_flow(LaunchInput { chrome: args[1].clone(), base: args[2].clone() }, plan)
+            std.sys.Stdio.write_out("${std.json.encode(report)}\n") ?? return 2
+            return if report.passed { 0 } else { 1 }
         }
         let begin = std.sys.Clock.now()
         let owned = args.len() == 5 && args[0] == "owned-run"
