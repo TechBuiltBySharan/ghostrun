@@ -71,3 +71,5 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify shared native and Playwright seven-step fixture parity with sandbox enabled
         run: python3 verify_flow.py ./phantom-blood --chrome "$WISPHELM_CHROME" --reference-node "$(command -v node)"
+      - name: Verify 24-step registration, deliberate failures, repeats and 4-way isolation
+        run: python3 verify_complex.py ./phantom-blood --chrome "$WISPHELM_CHROME" --reference-node "$(command -v node)" --parallel 4

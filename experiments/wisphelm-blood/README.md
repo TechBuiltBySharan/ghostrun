@@ -2,7 +2,48 @@
 
 Working name **Wisphelm**, part of the proposed Mythkeel QA suite by BuiltBySharan. The initial verified source retains its internal phantom_blood package identifier until a later tested rename.
 
-Version **0.0.3** is an isolated Linux x86-64 proof, not a product release or browser engine. It sends Chrome DevTools Protocol (CDP) requests directly over Blood's native WebSocket client. The native controller now owns browser launch, discovery and process-group cleanup; it requires neither Node.js, Playwright, Selenium, Go nor an AI runtime. Python is only the development verification harness and synthetic fixture server.
+Version **0.0.4** is an isolated Linux x86-64 proof, not a product release or browser engine. It sends Chrome DevTools Protocol (CDP) requests directly over Blood's native WebSocket client. The native controller now owns browser launch, discovery and process-group cleanup; it requires neither Node.js, Playwright, Selenium, Go nor an AI runtime. Python is only the development verification harness and synthetic fixture server.
+
+## Complex synthetic browser journey (0.0.4)
+
+The 24-step registration/order fixture is shared through `complex_fixture.py`. It
+validates an invalid email, corrects it, moves through three UI stages, waits for
+an asynchronously inserted read-only input to become editable, adjusts ticket
+quantity and subtotal, waits for an initially disabled confirmation control, then
+checks attendee identity, total, exactly one receipt, title, URL and visible
+confirmation. All targets are synthetic trusted loopback pages.
+
+Baseline v0.0.3 failed step 9 (the delayed access-code input) and skipped 15
+remaining steps; the identical pinned Chromium/Playwright reference completed all
+24 steps. 0.0.4 polls bounded pre-action readiness using the existing shared
+per-step/case deadline. Clicks require one visible, enabled, non-inert target and
+two stable unobscured hit-test coordinates; fill waits for a unique visible
+editable text input and then rechecks identity while focusing. No completed
+input/click is replayed; transport and post-dispatch failures remain failures.
+This is a limited actionability improvement, not general Playwright parity.
+A target may still change between the final hit-test and physical dispatch.
+
+```bash
+python3 verify_complex.py ./phantom-blood --chrome /absolute/path/chrome-headless-shell --reference-node "$(command -v node)" --parallel 4
+```
+
+The verifier's baseline option expects the old native failure while validating
+the reference pass. The normal run exercises pass, wrong price, redirect,
+missing confirmation and disabled review, three sequential native repeats,
+and four fresh independent concurrent browsers for each engine. Each run has a
+unique attendee and isolated profile; exact receipt and count assertions guard
+against duplicate actions and stale state. Owned native process group and debug
+port must close even on failure. Negative PNGs require 800x600 PNG, mode 0600;
+no pass screenshot, and no redirected forbidden-fixture requests. The verifier
+retains private evidence and results. Timings are diagnostic only, not a ranking.
+
+**Local evidence:** the direct complex verifier completed 21 runs: five scenarios
+per engine, three additional native repeats, and four concurrent browsers per
+engine. Both engines passed the full journey for all positive runs, expected
+failure/skip positions for negative runs, and made zero requests to the forbidden
+server. Every native owned run passed process-group and debugging-port closure
+checks. Compiler check, four existing Blood tests and lint (zero findings)
+passed. This is functional/stress evidence, not a speed ranking.
 
 ## Native typed browser flows (0.0.3)
 

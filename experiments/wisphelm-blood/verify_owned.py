@@ -158,7 +158,7 @@ server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Fixture)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 fixture=f"http://127.0.0.1:{server.server_port}/fixture"
 try:
-    assert subprocess.check_output([str(binary),"--version"],text=True,env=driver_env()).strip()=="0.0.3"
+    assert subprocess.check_output([str(binary),"--version"],text=True,env=driver_env()).strip()=="0.0.4"
     base=root/"owned";base.mkdir(mode=0o700)
     public=root/"not-private";public.mkdir(mode=0o755)
     sym=root/"root-link";sym.symlink_to(base,target_is_directory=True)

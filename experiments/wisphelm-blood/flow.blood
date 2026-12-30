@@ -249,17 +249,31 @@ fn navigate_step(mut conn: http.WsConn, mut guard: FlowGuard, deadline: u64)
     }
 }
 
-const VISIBLE_JS: str = "const visible=e=>{if(!e)return false;const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility==='visible'&&s.display!=='none';};"
+const VISIBLE_JS: str = "const visible=e=>{if(!e)return false;const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility==='visible'&&s.display!=='none'&&e.isConnected;};"
 
 fn click_step(mut conn: http.WsConn, mut guard: FlowGuard, selector: str, deadline: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
     let encoded = std.json.encode(selector)
-    let expression = "(()=>{$VISIBLE_JS const es=document.querySelectorAll($encoded),e=es[0];if(es.length!==1||!visible(e)||e.disabled)return JSON.stringify({ok:false});e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;const hit=document.elementFromPoint(x,y);return JSON.stringify({ok:!!hit&&(hit===e||e.contains(hit)),x,y});})()"
-    let v = eval_json(mut conn,mut guard,expression,deadline)?
-    if !(unique(v,"ok")?.as_bool() ?? false) { fail ProbeError.Action }
-    let x = unique(v,"x")?.as_f64() ?? fail ProbeError.Action
-    let y = unique(v,"y")?.as_f64() ?? fail ProbeError.Action
-    if x < 0.0 || x > 4096.0 || y < 0.0 || y > 4096.0 { fail ProbeError.Action }
+    let expression = "(()=>{$VISIBLE_JS const es=document.querySelectorAll($encoded),e=es[0];if(es.length!==1||!visible(e)||e.matches(':disabled')||e.closest('[aria-disabled=true],[inert]'))return JSON.stringify({ok:false});e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;const hit=document.elementFromPoint(x,y);return JSON.stringify({ok:!!hit&&(hit===e||e.contains(hit)),x,y});})()"
+    // Poll read-only hit tests only until uniquely located, visible, enabled,
+    // unobscured and stable in two samples. Never replay dispatched input.
+    let last_x: f64 = -1.0
+    let last_y: f64 = -1.0
+    let coords_ready = loop {
+        if std.sys.Clock.now() + 50_000_000u64 >= deadline { fail ProbeError.Action }
+        let v = eval_json(mut conn,mut guard,expression,deadline)?
+        if unique(v,"ok")?.as_bool() ?? false {
+            let x = unique(v,"x")?.as_f64() ?? fail ProbeError.Action
+            let y = unique(v,"y")?.as_f64() ?? fail ProbeError.Action
+            if x >= 0.0 && x <= 4096.0 && y >= 0.0 && y <= 4096.0 {
+                if x == last_x && y == last_y { break (x,y) }
+                last_x = x
+                last_y = y
+            } else { last_x = -1.0; last_y = -1.0 }
+        } else { last_x = -1.0; last_y = -1.0 }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let (x,y) = coords_ready
     let coords = "\"x\":${std.json.encode(x)},\"y\":${std.json.encode(y)},\"button\":\"left\",\"clickCount\":1"
     let _ = flow_rpc(mut conn,mut guard,"Input.dispatchMouseEvent","{\"type\":\"mousePressed\",$coords}",deadline)?
     let _ = flow_rpc(mut conn,mut guard,"Input.dispatchMouseEvent","{\"type\":\"mouseReleased\",$coords}",deadline)?
@@ -268,8 +282,17 @@ fn click_step(mut conn: http.WsConn, mut guard: FlowGuard, selector: str, deadli
 fn fill_step(mut conn: http.WsConn, mut guard: FlowGuard, selector: str, value: str, deadline: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ProbeError } {
     let s = std.json.encode(selector)
-    let expression = "(()=>{$VISIBLE_JS const es=document.querySelectorAll($s),e=es[0];if(es.length!==1||!visible(e)||!(e instanceof HTMLInputElement)||e.type!=='text'||e.disabled||e.readOnly)return JSON.stringify(false);e.focus();e.select();return JSON.stringify(document.activeElement===e);})()"
-    let focused = eval_json(mut conn,mut guard,expression,deadline)?
+    let ready = "(()=>{$VISIBLE_JS const es=document.querySelectorAll($s),e=es[0];return JSON.stringify(es.length===1&&visible(e)&&(e instanceof HTMLInputElement)&&e.type==='text'&&!e.matches(':disabled')&&!e.readOnly&&!e.closest('[aria-disabled=true],[inert]'));})()"
+    loop {
+        if std.sys.Clock.now() + 50_000_000u64 >= deadline { fail ProbeError.Action }
+        let v = eval_json(mut conn,mut guard,ready,deadline)?
+        if v.as_bool() ?? false { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    // Focus/select exactly once, rechecking readiness and identity; any race
+    // after readiness or failed input is a failure, not an action retry.
+    let focus = "(()=>{$VISIBLE_JS const es=document.querySelectorAll($s),e=es[0];if(es.length!==1||!visible(e)||!(e instanceof HTMLInputElement)||e.type!=='text'||e.matches(':disabled')||e.readOnly||e.closest('[aria-disabled=true],[inert]'))return JSON.stringify(false);e.focus();e.select();return JSON.stringify(document.activeElement===e&&e.isConnected&&document.querySelectorAll($s).length===1&&document.querySelector($s)===e);})()"
+    let focused = eval_json(mut conn,mut guard,focus,deadline)?
     if !(focused.as_bool() ?? false) { fail ProbeError.Action }
     if value.is_empty() {
         let _ = flow_rpc(mut conn,mut guard,"Input.dispatchKeyEvent","{\"type\":\"rawKeyDown\",\"key\":\"Backspace\",\"code\":\"Backspace\",\"windowsVirtualKeyCode\":8}",deadline)?

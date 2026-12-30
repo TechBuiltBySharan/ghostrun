@@ -183,7 +183,7 @@ pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--version" {
-            std.sys.Stdio.write_out("0.0.3\n") ?? return 2
+            std.sys.Stdio.write_out("0.0.4\n") ?? return 2
             return 0
         }
         if args.len() == 4 && args[0] == "owned-flow" {
