@@ -10,7 +10,9 @@ permissions:
   contents: read
 jobs:
   native-cdp:
-    runs-on: ubuntu-latest
+    # Ubuntu 23.10+ may deny Chromium's user namespace sandbox for developer binaries.
+    # Use a compatible supported runner; never disable the browser sandbox.
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     defaults:
       run:
