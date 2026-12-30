@@ -1,0 +1,68 @@
+name: GhostRun driver comparison experiment
+on:
+  push:
+    branches: [experiment/ghostrun-driver-comparison]
+    paths:
+      - 'experimental-browser-comparison.ts'
+      - 'ghostrun.ts'
+      - 'experiments/regular-comparison/**'
+      - '.github/workflows/driver-comparison-experiment.yml'
+permissions:
+  contents: read
+jobs:
+  comparison:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 9c3e7b4e17abb102a7b59ef78c348bef1406a13f
+          path: .comparison-wisphelm
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+          cache: npm
+      - name: Install regular GhostRun dependencies
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm ci
+      - name: Typecheck and build actual regular CLI
+        run: npm run typecheck && npm run build:bin
+      - name: Install LLVM 19 from signed repository
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm-key.asc"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/llvm-key.asc" | awk -F: '$1=="fpr" {print $10; exit}')
+          test "$fingerprint" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+          sudo install -m 0644 "$RUNNER_TEMP/llvm-key.asc" /usr/share/keyrings/wisphelm-llvm.asc
+          echo 'deb [signed-by=/usr/share/keyrings/wisphelm-llvm.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main' | sudo tee /etc/apt/sources.list.d/wisphelm-llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-19 lld-19
+          echo "BLOOD_CC=/usr/bin/clang-19" >> "$GITHUB_ENV"
+          echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
+      - name: Install checksum-pinned Blood and CfT
+        run: |
+          set -euo pipefail
+          blood_dir="$RUNNER_TEMP/blood-0.0.26"
+          chrome_dir="$RUNNER_TEMP/chrome-for-testing-159"
+          mkdir -p "$blood_dir" "$chrome_dir"
+          curl --fail --location --silent --show-error https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz -o "$blood_dir/blood.tar.gz"
+          echo '48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz' | (cd "$blood_dir" && sha256sum -c -)
+          tar -xzf "$blood_dir/blood.tar.gz" -C "$blood_dir"
+          echo "$blood_dir" >> "$GITHUB_PATH"
+          curl --fail --location --silent --show-error https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip -o "$chrome_dir/chrome.zip"
+          echo '698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802  chrome.zip' | (cd "$chrome_dir" && sha256sum -c -)
+          unzip -q "$chrome_dir/chrome.zip" -d "$chrome_dir"
+          echo "COMPARISON_CHROME=$chrome_dir/chrome-headless-shell-linux64/chrome-headless-shell" >> "$GITHUB_ENV"
+      - name: Build exact tagged experimental Wisphelm source
+        working-directory: .comparison-wisphelm/experiments/wisphelm-blood
+        run: |
+          blood pkg fetch
+          blood check
+          blood build -o "$RUNNER_TEMP/wisphelm-blood"
+      - name: Verify actual GhostRun CLI with both drivers (sandbox enabled)
+        run: python3 experiments/regular-comparison/verify.py --node "$(command -v node)" --cli "$PWD/ghostrun.js" --chrome "$COMPARISON_CHROME" --wisphelm "$RUNNER_TEMP/wisphelm-blood"

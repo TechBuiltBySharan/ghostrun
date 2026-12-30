@@ -6,6 +6,7 @@
  */
 
 import { chromium } from 'playwright';
+import { parseComparisonOptions, assertComparisonProject, normalizeComparisonFlow, executeComparisonBrowser, type ComparisonOptions, type ComparisonStepResult } from './experimental-browser-comparison';
 import chalk from 'chalk';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1189,6 +1190,7 @@ interface ApiResponse {
 
 interface ExecutionContext {
   variables: Record<string, string>;
+  comparisonFixture?: true;
   lastResponse?: ApiResponse;
   environmentName?: string;
   profileAuth?: {
@@ -1265,7 +1267,7 @@ async function executeHttpRequest(node: Record<string, unknown>, ctx: ExecutionC
   const start = Date.now();
   let response: Response;
   try {
-    response = await fetch(url, { method, headers, body });
+    response = await fetch(url, { method, headers, body, ...(ctx.comparisonFixture ? { redirect: 'manual' as const, signal: AbortSignal.timeout(2000) } : {}) });
   } catch (e) {
     db.saveApiResponse({ runId, stepNumber, method, url, errorMessage: String(e) });
     throw new Error(`HTTP request failed: ${e}`);
@@ -1277,7 +1279,28 @@ async function executeHttpRequest(node: Record<string, unknown>, ctx: ExecutionC
 
   let bodyText = '';
   let bodyJson: unknown = null;
-  try { bodyText = await response.text(); } catch {}
+  if (ctx.comparisonFixture) {
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('Comparison API redirect refused');
+    }
+    const reader = response.body?.getReader();
+    const chunks: Buffer[] = []; let size = 0;
+    if (reader) {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 65536) { await reader.cancel(); throw new Error('Comparison API body limit exceeded'); }
+          chunks.push(Buffer.from(value));
+        }
+      } finally { reader.releaseLock(); }
+    }
+    bodyText = Buffer.concat(chunks).toString('utf8');
+  } else {
+    try { bodyText = await response.text(); } catch {}
+  }
   try { bodyJson = JSON.parse(bodyText); } catch {}
 
   ctx.lastResponse = {
@@ -1362,7 +1385,7 @@ async function executeApiAssert(node: Record<string, unknown>, ctx: ExecutionCon
       const jpath = (node.path as string) || '';
       const val = getJsonPath(lastResp.body, jpath);
       const exp = resolveVarsDeep(node.expected, ctx);
-      if (String(val) !== String(exp)) {
+      if (ctx.comparisonFixture ? val !== exp : String(val) !== String(exp)) {
         throw new Error(`JSON path "${jpath}": expected "${exp}", got "${val}"`);
       }
       break;
@@ -2842,6 +2865,79 @@ async function runLearn(url: string | undefined, nameOverride?: string, opts?: {
 // COMMANDS — run
 // ============================================
 
+// The comparison path is opt-in at the regular CLI execution layer. It stores
+// both drivers' outcomes through the same alpha.18 DB/report machinery, with
+// equal failure-only screenshot policy and strictly validated synthetic graphs.
+async function executeComparisonFlow(
+  flow: NonNullable<ReturnType<DatabaseManager['getFlow']>>,
+  graph: unknown,
+  vars: Record<string,string> | undefined,
+  opts: { quiet?: boolean; jsonOutput?: boolean; ci?: boolean } | undefined,
+  comparison: ComparisonOptions,
+): Promise<{passed:boolean;runId:string;duration:number;extractedData:Record<string,string>;error?:string}> {
+  const runStart=Date.now();
+  let normalized: ReturnType<typeof normalizeComparisonFlow>;
+  try {
+    if (!opts?.ci || (vars && Object.keys(vars).length) || getSelectedProfileName() || db.getActiveEnvironment()) {
+      throw new Error('Comparison does not permit profiles, environments, variables or non-CI execution');
+    }
+    normalized=normalizeComparisonFlow(flow.name,graph,flow.appUrl);
+  } catch {
+    return {passed:false,runId:'',duration:Date.now()-runStart,extractedData:{},error:'Comparison preflight rejected flow or project'};
+  }
+  const run=db.createRun(flow.id);
+  const screenshotsDir=db.getScreenshotsPath(run.id);
+  let results:ComparisonStepResult[]=[];
+  let error='', screenshot:Buffer|undefined;
+  const ctx:ExecutionContext={variables:{},comparisonFixture:true};
+  if(normalized.kind==='browser'){
+    const result=await executeComparisonBrowser(normalized.plan,comparison,async(page,step)=>{
+      await executeAction(page,step.kind,{url:step.url,selector:step.selector,value:step.value},ctx,run.id,1);
+      if(step.kind==='click') await page.waitForLoadState('domcontentloaded',{timeout:3000}).catch(()=>{});
+    });
+    results=result.steps;error=result.passed?'':result.error;screenshot=result.screenshot;
+  }else{
+    for(const [i,node] of normalized.nodes.entries()){
+      const base={index:i+1,id:node.id as string,action:node.action as string,httpStatus:0 as const};
+      if(error){results.push({...base,status:'skipped',durationMs:0,error:'Previous step failed'});continue;}
+      const began=Date.now();
+      try{
+        await executeAction(null,node.action as string,node,ctx,run.id,i+1);
+        results.push({...base,status:'passed',durationMs:Date.now()-began,error:''});
+      }catch{
+        error='Comparison API step failed';
+        results.push({...base,status:'failed',durationMs:Date.now()-began,error});
+      }
+    }
+  }
+  let screenshotPath:string|undefined;
+  if(screenshot){
+    const failed=results.find(x=>x.status==='failed');
+    if(failed){
+      screenshotPath=path.join(screenshotsDir,'step-'+failed.index+'-FAILED.png');
+      fs.writeFileSync(screenshotPath,screenshot,{flag:'wx',mode:0o600});
+    }
+  }
+  for(const [i,result] of results.entries()){
+    const node=normalized.nodes[i];
+    const row=db.createStep({runId:run.id,stepNumber:result.index,name:(node.label as string)||result.action,action:result.action,selector:typeof node.selector==='string'?node.selector:undefined,
+      value:typeof node.value==='string'?sanitizeStoredValue(node.value,(node.label as string)||result.action,node.selector as string|undefined):undefined});
+    db.updateStep(row.id,{status:result.status,duration:result.durationMs,errorMessage:result.error||undefined,screenshotPath:result.status==='failed'?screenshotPath:undefined});
+  }
+  const passed=results.length===normalized.nodes.length&&results.every(s=>s.status==='passed')&&!error;
+  if(!passed&&!error)error='Comparison result was incomplete';
+  const duration=Date.now()-runStart;
+  db.updateRun(run.id,{status:passed?'passed':'failed',completedAt:new Date(),duration,errorMessage:error||undefined});
+  writeEvidenceBundle(run.id,{ci:true,comparisonDriver:comparison.driver});
+  if(opts?.jsonOutput){
+    const steps=db.listSteps(run.id);
+    console.log(JSON.stringify({passed,runId:run.id,flowId:flow.id,flowName:flow.name,
+      comparisonDriver:comparison.driver,duration,error:error||undefined,steps:steps.map(s=>({stepNumber:s.stepNumber,name:s.name,status:s.status,duration:s.duration,screenshotPath:s.screenshotPath,errorMessage:s.errorMessage})),
+      extractedData:{}}));
+  }
+  return {passed,runId:run.id,duration,extractedData:{},error:error||undefined};
+}
+
 async function executeFlow(flowId: string, vars?: Record<string, string>, opts?: { sessionLoad?: string; sessionSave?: string; quiet?: boolean; jsonOutput?: boolean; visible?: boolean; ci?: boolean; allowAiSummary?: boolean; skipProfileAuth?: boolean; video?: boolean; trace?: boolean; baseline?: boolean; visualThreshold?: number; onStep?: (idx: number, action: string, selector?: string) => void; onError?: (msg: string) => void }): Promise<{ passed: boolean; runId: string; duration: number; extractedData: Record<string, string>; error?: string; scrapeDiagnostics?: Array<{ scrapeId: string; resultPath: string | null; reason: string | null }> }> {
   const log = (s: string) => { if (!opts?.jsonOutput && !opts?.quiet) process.stdout.write(s + '\n'); };
 
@@ -2866,6 +2962,8 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
   if (!Array.isArray(graph.nodes) || !graph.nodes.some(n => n.type === 'action' && typeof n.action === 'string' && n.action.length > 0)) {
     return { passed: false, runId: '', duration: 0, extractedData: {}, error: 'Flow has no executable actions' };
   }
+
+  if (activeComparison) return executeComparisonFlow(flow, graph, vars, opts, activeComparison);
 
   if (!opts?.jsonOutput && !opts?.quiet && vars && Object.keys(vars).length > 0) {
     console.log(chalk.gray('  Variables: ' + Object.entries(vars).map(([k, v]) => `${k}=${v}`).join(', ')));
@@ -3324,9 +3422,9 @@ async function executeAction(page: import('playwright').Page | null, action: str
   // p is a non-null alias used by browser action cases; API-only cases don't use it
   const p = page as import('playwright').Page;
   switch (action) {
-    case 'navigate': await p.goto((node.url || node.value) as string, { waitUntil: 'domcontentloaded', timeout: 15000 }); break;
-    case 'click':    await p.click(node.selector as string, { timeout: 10000 }); break;
-    case 'fill':     await p.fill(node.selector as string, (node.value as string) || '', { timeout: 10000 }); break;
+    case 'navigate': { const response=await p.goto((node.url || node.value) as string, { waitUntil: 'domcontentloaded', timeout: ctx?.comparisonFixture ? 5000 : 15000 }); if(ctx?.comparisonFixture&&(!response||!response.ok()))throw new Error('Comparison navigation failed'); break; }
+    case 'click':    await p.click(node.selector as string, { timeout: ctx?.comparisonFixture ? 3000 : 10000 }); break;
+    case 'fill':     await p.fill(node.selector as string, (node.value as string) || '', { timeout: ctx?.comparisonFixture ? 3000 : 10000 }); break;
     case 'select':   await p.selectOption(node.selector as string, (node.value as string) || '', { timeout: 10000 }); break;
     case 'check':
       if (node.value === 'true') await p.check(node.selector as string, { timeout: 10000 });
@@ -3337,6 +3435,7 @@ async function executeAction(page: import('playwright').Page | null, action: str
     case 'assert:text': {
       // Use first() to handle multiple matches, or fall back to body text check
       const val = node.value as string;
+      if(ctx?.comparisonFixture){ await p.getByText(val,{exact:false}).first().waitFor({state:'visible',timeout:3000}); break; }
       const count = await p.getByText(val, { exact: false }).count();
       const visible = count > 0
         ? await p.getByText(val, { exact: false }).first().isVisible({ timeout: 5000 }).catch(() => false)
@@ -3354,6 +3453,7 @@ async function executeAction(page: import('playwright').Page | null, action: str
       break;
     }
     case 'assert:element': {
+      if(ctx?.comparisonFixture){ await p.locator(node.selector as string).waitFor({state:'visible',timeout:3000}); break; }
       const count = await p.locator(node.selector as string).count();
       if (count === 0) throw new Error(`assert:element failed — selector "${node.selector}" not found`);
       break;
@@ -5069,7 +5169,7 @@ async function createGitHubIssueFromFailure(
   };
 }
 
-function writeEvidenceBundle(runId: string, opts?: { ci?: boolean }): string {
+function writeEvidenceBundle(runId: string, opts?: { ci?: boolean; comparisonDriver?: ComparisonOptions['driver'] }): string {
   ensureProjectWorkspace();
   const run = db.getRun(runId);
   if (!run) return '';
@@ -5153,6 +5253,7 @@ function writeEvidenceBundle(runId: string, opts?: { ci?: boolean }): string {
     profile,
     status: run.status,
     ci: !!opts?.ci,
+    ...(opts?.comparisonDriver ? { comparison: { driver: opts.comparisonDriver, evidencePolicy: 'failure-png-only', viewport: [800,600], chromeVersion: '159.0.8154.112' } } : {}),
     durationMs: run.duration || 0,
     headline: headline || (run.status === 'passed' ? `Flow "${flowName}" passed` : undefined),
     artifacts: {
@@ -11479,6 +11580,7 @@ const args = process.argv.slice(2);
 const cmd = args[0];
 const globalVars = parseVars(process.argv.slice(2));
 let db: DatabaseManager;
+let activeComparison: ComparisonOptions | null = null;
 
 function initializeDatabase(): DatabaseManager {
   initProjectContext();
@@ -11676,6 +11778,8 @@ async function runServicesCommand(subArgs: string[]) {
 
 
 async function main() {
+  activeComparison = parseComparisonOptions(args);
+  if (activeComparison) assertComparisonProject();
   db = initializeDatabase();
 
   if (!cmd) {
