@@ -1,0 +1,16 @@
+# GhostRun Blood product readiness
+
+Track [issue #61](https://github.com/TechBuiltBySharan/ghostrun/issues/61). Keep this independent experiment separate from existing GhostRun alpha.18. The objective is a fast, reliable local QA tool and a compatible route for users to adopt it. Do not publish or replace the existing CLI until evidence supports the change.
+
+| Stage | Deliverable | Go/no-go gate |
+| --- | --- | --- |
+| 0.0.1 | Native API proof | Real passing/wrong/empty JUnit; clean CI. Done. |
+| 0.0.2 | Ordered multiple requests and typed assertions | Fail-fast with skipped-step evidence; same pass/fail result on alpha.18 fixture. Done. |
+| 0.0.3 | Local project CLI, named repeatable suites, private run history | Existing config/evidence never overwritten, same run readable after exit, concurrent IDs distinct; incomplete history never green. |
+| Next | Broader API semantics and safer transport | Methods, bounded bodies/headers, extraction/variables and explicit profiles verified against synthetic fixtures; no credentials or production traffic on unaudited Blood TLS. HTTPS via vetted transport only. |
+| Next | Browser adapter | Reuse Playwright with explicit local fixture, navigate/click/fill/assert, browser failure and screenshot evidence, browser absent/timeout fails; no auto-heal in CI. |
+| Next | Usable integrations | CLI job artifacts and MCP/store bridge for deterministic Paperclip runs; clear security boundary, no model calls by default. |
+| Release candidate | Installable product | Clean Linux, Windows and macOS runs; reliable installation, documented constraints, package integrity and security audit; measure comparable features and persistent work. |
+| Release | Approve separately | No stable/npm/GitHub release until explicit owner decision after tested release candidate. |
+
+Use pinned toolchain and packages, branch-only CI, synthetic fixtures, and fail-closed behavior. Every milestone should include CLI entry-point tests and a recorded limitations list. An invalid or interrupted test may never be counted as a pass. No production secrets, paid tooling, deletion/reset/force pushes. Keep branch-only binaries experimental; do not claim production readiness, language safety, or fixed speed multipliers.

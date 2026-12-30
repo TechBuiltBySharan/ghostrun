@@ -308,7 +308,7 @@ fn run_plan(plan: Plan) -> CaseResult needs { http.Client, std.sys.Clock } {
 }
 
 fn run_file(path: str) -> CaseResult needs { std.sys.Fs, http.Client, std.sys.Clock } {
-    let text = std.sys.Fs.read_text(path) ?? return case_fail(path, "Cannot read flow JSON")
+    let text = read_private(path, 1024 * 1024) ?? return case_fail(path, "Cannot read bounded flow JSON")
     let plan = parse_flow(text) ?? return case_fail(path, "Invalid or unsupported flow (requires sequential loopback GET and supported response assertions)")
     run_plan(plan)
 }
@@ -358,12 +358,15 @@ pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--version" {
-            std.sys.Stdio.write_out("0.0.2\n") ?? return 2
+            std.sys.Stdio.write_out("$VERSION\n") ?? return 2
             return 0
         }
         if args.len() == 0 {
             std.sys.Stdio.eprintln("usage: ghostrun-blood JUNIT_PATH [FLOW_JSON ...]")
             return 2
+        }
+        if is_project_command(args[0]) {
+            return project_command(args.view_of()) catch { ProjectError.Invalid { detail } => { std.sys.Stdio.eprintln(detail); 2 } }
         }
         let path = args[0]
         // Refuse overwriting existing files, including a previous passing report.

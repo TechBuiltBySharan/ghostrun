@@ -40,4 +40,6 @@ jobs:
           blood lint
           blood build -o ghostrun_blood
       - name: Run isolated native CLI tests
-        run: python3 verify.py ./ghostrun_blood
+        run: |
+          python3 verify.py ./ghostrun_blood
+          python3 verify_project.py ./ghostrun_blood

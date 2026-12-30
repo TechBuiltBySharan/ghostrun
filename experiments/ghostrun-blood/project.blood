@@ -1,0 +1,316 @@
+namespace ghostrun_blood
+
+// Dedicated project storage; never touches the existing GhostRun .ghostrun directory.
+const PROJECT_MARKER: str = "{\"schemaVersion\":1,\"product\":\"ghostrun-blood\"}\n"
+const VERSION: str = "0.0.3"
+
+struct Project { base: str, root: str, runs: str, suites: str }
+enum ProjectError { Invalid { detail: str } }
+
+@derive(std.Json)
+struct SavedSuite { schemaVersion: u64, name: str, flows: Vec<str> }
+
+@derive(std.Json)
+struct RunManifest {
+    schemaVersion: u64,
+    version: str,
+    runId: str,
+    suiteName: str,
+    startedAtMs: u64,
+    report: SuiteResult,
+}
+
+@derive(std.Json)
+struct HistoryRow {
+    runId: str,
+    status: str,
+    suiteName: str,
+    startedAtMs: u64,
+    total: u64,
+    passed: u64,
+    failed: u64,
+}
+
+fn require_dir(path: str) needs { std.sys.Fs } fails { ProjectError } {
+    let info = std.sys.Fs.stat(path) ?? fail ProjectError.Invalid { detail: "Directory missing or unreadable" }
+    if info.kind != .Dir { fail ProjectError.Invalid { detail: "Expected a real directory, not a link or file" } }
+}
+
+fn read_private(path: str, max: u64) -> str needs { std.sys.Fs } fails { ProjectError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, max) ?? fail ProjectError.Invalid { detail: "Cannot read bounded regular file" }
+    bytes.to_str() ?? fail ProjectError.Invalid { detail: "File is not valid UTF-8" }
+}
+
+fn create_private_dir(path: str) needs { std.sys.Fs } fails { ProjectError } {
+    std.sys.Fs.create_dir_mode(path, 448) ?? fail ProjectError.Invalid { detail: "Cannot create new private directory; existing paths are never replaced" }
+}
+
+fn write_private_new(path: str, text: str) needs { std.sys.Fs } fails { ProjectError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) ?? fail ProjectError.Invalid { detail: "Cannot create new file; existing paths are never replaced" }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    std.sys.Fs.write_all(fd, text) ?? fail ProjectError.Invalid { detail: "Cannot write complete evidence" }
+    std.sys.Fs.sync(fd, .Stable) ?? fail ProjectError.Invalid { detail: "Cannot flush evidence" }
+}
+
+fn emit(text: str) needs { std.sys.Stdio } fails { ProjectError } {
+    std.sys.Stdio.write_out("$text\n") ?? fail ProjectError.Invalid { detail: "Cannot write stdout" }
+}
+
+fn locate_project(path: str) -> Project needs { std.sys.Fs } fails { ProjectError } {
+    require_dir(path)?
+    let base = std.sys.Fs.resolve(path) ?? fail ProjectError.Invalid { detail: "Cannot resolve project path" }
+    let root = std.path.join(base, ".ghostrun-blood")
+    Project { base, root, runs: std.path.join(root, "runs"), suites: std.path.join(root, "suites") }
+}
+
+fn verify_project(p: Project) needs { std.sys.Fs } fails { ProjectError } {
+    require_dir(p.root)?
+    require_dir(p.runs)?
+    require_dir(p.suites)?
+    let marker = read_private(std.path.join(p.root, "project.json"), 1024)?
+    if marker != PROJECT_MARKER { fail ProjectError.Invalid { detail: "Unsupported or incomplete GhostRun Blood project" } }
+}
+
+fn open_project(path: str) -> Project needs { std.sys.Fs } fails { ProjectError } {
+    let p = locate_project(path)?
+    verify_project(p)?
+    p
+}
+
+fn init_project(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } {
+    let p = locate_project(path)?
+    if std.sys.Fs.exists(p.root) ?? true {
+        verify_project(p)?
+        emit(r#"{"initialized":true,"existing":true}"#)?
+        return
+    }
+    create_private_dir(p.root)?
+    create_private_dir(p.runs)?
+    create_private_dir(p.suites)?
+    write_private_new(std.path.join(p.root, ".gitignore"), "runs/\n")?
+    // The marker is last. An interrupted init never silently claims success.
+    write_private_new(std.path.join(p.root, "project.json"), PROJECT_MARKER)?
+    emit(r#"{"initialized":true,"existing":false}"#)?
+}
+
+fn safe_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let alnum = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !alnum && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+fn safe_relative(path: str) -> bool {
+    if path.is_empty() || path.len() > 1024 || path.starts_with("/") || !path.ends_with(".json") || path.contains("\\") || path.contains(":") { return false }
+    for i in 0u64..path.len() {
+        let b = path.byte(i)
+        if b < 32 || b == 127 { return false }
+    }
+    let parts = path.split("/")
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || part == ".ghostrun-blood" { return false }
+    }
+    true
+}
+
+fn flow_path(p: Project, relative: str) -> str needs { std.sys.Fs } fails { ProjectError } {
+    if !safe_relative(relative) { fail ProjectError.Invalid { detail: "Expected a project-relative JSON file path" } }
+    let parts = relative.split("/")
+    let path = p.base.clone()
+    for i in 0u64..parts.len() {
+        path = std.path.join(path, parts[i])
+        let info = std.sys.Fs.stat(path) ?? fail ProjectError.Invalid { detail: "Missing or unreadable flow file" }
+        if i + 1 < parts.len() {
+            if info.kind != .Dir { fail ProjectError.Invalid { detail: "Flow path includes a symbolic link or non-directory" } }
+        } else if info.kind != .File { fail ProjectError.Invalid { detail: "Flow input is not a regular file" } }
+    }
+    path
+}
+
+fn valid_flow_list(paths: [str]) -> bool {
+    if paths.len() > 128 { return false }
+    let seen: Vec<str> = []
+    for path in paths {
+        if !safe_relative(path) || seen.contains(path) { return false }
+        seen.push(path.clone())
+    }
+    true
+}
+
+fn suite_path(p: Project, name: str) -> str fails { ProjectError } {
+    if !safe_name(name) { fail ProjectError.Invalid { detail: "Suite name must be 1–64 ASCII letters, digits, hyphens or underscores" } }
+    std.path.join(p.suites, "$name.json")
+}
+
+fn create_suite(p: Project, name: str, paths: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } {
+    if paths.len() == 0 || !valid_flow_list(paths) { fail ProjectError.Invalid { detail: "Suite requires 1–128 distinct project-relative JSON flow paths" } }
+    let saved: Vec<str> = []
+    for path in paths {
+        let resolved = flow_path(p, path)?
+        // Check supported syntax without executing the flow or retaining its content.
+        let content = read_private(resolved, 1024 * 1024)?
+        let plan = parse_flow(content) ?? fail ProjectError.Invalid { detail: "Suite contains an invalid or unsupported flow" }
+        if plan.steps.len() == 0 { fail ProjectError.Invalid { detail: "Suite contains an empty flow" } }
+        saved.push(path.clone())
+    }
+    let suite = SavedSuite { schemaVersion: 1, name: name.clone(), flows: saved }
+    write_private_new(suite_path(p, name)?, "${std.json.encode(suite)}\n")?
+    emit(std.json.encode(suite))?
+}
+
+fn load_suite(p: Project, name: str) -> SavedSuite needs { std.sys.Fs } fails { ProjectError } {
+    let text = read_private(suite_path(p, name)?, 256 * 1024)?
+    let raw = std.json.Value.parse(text) ?? fail ProjectError.Invalid { detail: "Suite file is not valid JSON" }
+    if !keys_ok(raw, ["schemaVersion", "name", "flows"]) { fail ProjectError.Invalid { detail: "Unexpected suite schema or duplicate fields" } }
+    let saved = std.json.decode<SavedSuite>(text) ?? fail ProjectError.Invalid { detail: "Invalid suite manifest" }
+    if saved.schemaVersion != 1 || saved.name != name || !valid_flow_list(saved.flows.view_of()) { fail ProjectError.Invalid { detail: "Invalid suite manifest fields" } }
+    saved
+}
+
+fn list_suites(p: Project) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } {
+    let all: Vec<SavedSuite> = []
+    let entries = std.sys.Fs.list(p.suites) ?? fail ProjectError.Invalid { detail: "Cannot list suites" }
+    for entry in entries {
+        if entry.kind != .File || !entry.name.ends_with(".json") { continue }
+        let name = entry.name[0..entry.name.len() - 5]
+        if !safe_name(name) { continue }
+        // Invalid config must surface explicitly, not disappear from the list.
+        all.push(load_suite(p, name)?)
+    }
+    emit(std.json.encode(all))?
+}
+
+fn run_id_ok(id: str) -> bool {
+    if id.len() != 47 || !id.starts_with("r") || id.byte(14) != '-' { return false }
+    for i in 1u64..14u64 {
+        let b = id.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    std.enc.is_lower_hex(id[15..47])
+}
+
+fn run_dir(p: Project, id: str) -> str fails { ProjectError } {
+    if !run_id_ok(id) { fail ProjectError.Invalid { detail: "Invalid run ID" } }
+    std.path.join(p.runs, id)
+}
+
+fn project_run_file(p: Project, relative: str) -> CaseResult needs { std.sys.Fs, http.Client, std.sys.Clock } {
+    let path = flow_path(p, relative) ?? return case_fail(relative, "Unsafe or missing project-relative flow file")
+    let text = read_private(path, 1024 * 1024) ?? return case_fail(relative, "Cannot read bounded flow JSON")
+    let plan = parse_flow(text) ?? return case_fail(relative, "Invalid or unsupported flow")
+    run_plan(plan)
+}
+
+fn project_suite(p: Project, paths: [str]) -> SuiteResult needs { std.sys.Fs, http.Client, std.sys.Clock } {
+    let results: Vec<CaseResult> = []
+    let passed: u64 = 0
+    for path in paths {
+        let result = project_run_file(p, path)
+        if result.passed { passed += 1 }
+        results.push(move result)
+    }
+    let total = results.len()
+    let failed = total - passed
+    SuiteResult { success: total > 0 && failed == 0, total, passed, failed, results, error: if total == 0 { "Empty suite" } else { "" }, junitPath: "junit.xml" }
+}
+
+fn persistent_run(p: Project, name: str, paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } fails { ProjectError } {
+    if !valid_flow_list(paths) { fail ProjectError.Invalid { detail: "Run requires a distinct list of at most 128 project-relative JSON paths" } }
+    let now = std.time.wall_ns()
+    if now <= 0 { fail ProjectError.Invalid { detail: "System clock is invalid" } }
+    let start = now.to_u64() / 1_000_000
+    let random = std.sys.Random.bytes(16) ?? fail ProjectError.Invalid { detail: "OS randomness unavailable" }
+    let id: str = "r$start-${std.enc.hex_str(random.view_of())}"
+    let dir = run_dir(p, id)?
+    // Exclusive private directory creation prevents concurrent runs sharing evidence.
+    create_private_dir(dir)?
+    write_private_new(std.path.join(dir, "started"), "$id\n")?
+    let report = project_suite(p, paths)
+    let manifest = RunManifest { schemaVersion: 1, version: VERSION, runId: id.clone(), suiteName: name.clone(), startedAtMs: start, report }
+    write_private_new(std.path.join(dir, "junit.xml"), junit(manifest.report))?
+    write_private_new(std.path.join(dir, "manifest.json"), "${std.json.encode(manifest)}\n")?
+    // Completion is last, only after the two evidence files have been flushed.
+    write_private_new(std.path.join(dir, "complete"), "$id\n")?
+    emit(std.json.encode(manifest))?
+    if manifest.report.success { 0 } else { 1 }
+}
+
+fn report_consistent(r: SuiteResult) -> bool {
+    if r.junitPath != "junit.xml" || r.results.len() != r.total || r.passed > r.total || r.failed != r.total - r.passed { return false }
+    let passed: u64 = 0
+    for case in r.results {
+        if case.passed { passed += 1 }
+    }
+    passed == r.passed && r.success == (r.total > 0 && r.failed == 0)
+}
+
+fn read_run(p: Project, id: str) -> RunManifest needs { std.sys.Fs } fails { ProjectError } {
+    let dir = run_dir(p, id)?
+    require_dir(dir)?
+    let started = read_private(std.path.join(dir, "started"), 128)?
+    let complete = read_private(std.path.join(dir, "complete"), 128)?
+    if started != "$id\n" || complete != "$id\n" { fail ProjectError.Invalid { detail: "Incomplete run" } }
+    let text = read_private(std.path.join(dir, "manifest.json"), 16 * 1024 * 1024)?
+    let manifest = std.json.decode<RunManifest>(text) ?? fail ProjectError.Invalid { detail: "Invalid run manifest" }
+    if manifest.schemaVersion != 1 || manifest.runId != id || !report_consistent(manifest.report) { fail ProjectError.Invalid { detail: "Run manifest is inconsistent" } }
+    let report = read_private(std.path.join(dir, "junit.xml"), 16 * 1024 * 1024)?
+    if report != junit(manifest.report) { fail ProjectError.Invalid { detail: "Run XML and manifest disagree" } }
+    manifest
+}
+
+fn list_history(p: Project) needs { std.sys.Fs, std.sys.Stdio } fails { ProjectError } {
+    let entries = std.sys.Fs.list(p.runs) ?? fail ProjectError.Invalid { detail: "Cannot list runs" }
+    let rows: Vec<HistoryRow> = []
+    for entry in entries {
+        if entry.kind != .Dir || !run_id_ok(entry.name) { continue }
+        let result: Option<RunManifest> = try { .Some(read_run(p, entry.name)?) } catch { ProjectError.Invalid { .. } => .None }
+        if result is .Some(m) {
+            rows.push(HistoryRow { runId: m.runId.clone(), status: if m.report.success { "passed" } else { "failed" }, suiteName: m.suiteName.clone(), startedAtMs: m.startedAtMs, total: m.report.total, passed: m.report.passed, failed: m.report.failed })
+        } else {
+            rows.push(HistoryRow { runId: entry.name.clone(), status: "incomplete", suiteName: "", startedAtMs: 0, total: 0, passed: 0, failed: 0 })
+        }
+    }
+    emit(std.json.encode(rows))?
+}
+
+fn is_project_command(cmd: str) -> bool {
+    cmd == "init" || cmd == "run" || cmd == "suite:create" || cmd == "suite:run" || cmd == "suite:list" || cmd == "history" || cmd == "show" || cmd == "--help"
+}
+
+fn project_usage() needs { std.sys.Stdio } fails { ProjectError } {
+    emit("GhostRun Blood $VERSION (experimental)\ninit PROJECT\nrun PROJECT [FLOW_JSON ...]\nsuite:create PROJECT NAME FLOW_JSON ...\nsuite:run PROJECT NAME\nsuite:list PROJECT\nhistory PROJECT\nshow PROJECT RUN_ID\nAll flow paths are project-relative. Existing files and runs are never replaced.")?
+}
+
+fn project_command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } fails { ProjectError } {
+    let cmd = args[0]
+    if cmd == "--help" && args.len() == 1 { project_usage()?; return 0 }
+    if args.len() < 2 { fail ProjectError.Invalid { detail: "Project path required; use --help" } }
+    if cmd == "init" && args.len() == 2 { init_project(args[1])?; return 0 }
+    let p = open_project(args[1])?
+    if cmd == "run" { return persistent_run(p, "adhoc", args[2..args.len()])? }
+    if cmd == "suite:create" && args.len() >= 4 { create_suite(p, args[2], args[3..args.len()])?; return 0 }
+    if cmd == "suite:list" && args.len() == 2 { list_suites(p)?; return 0 }
+    if cmd == "suite:run" && args.len() == 3 {
+        let saved = load_suite(p, args[2])?
+        return persistent_run(p, saved.name, saved.flows.view_of())?
+    }
+    if cmd == "history" && args.len() == 2 { list_history(p)?; return 0 }
+    if cmd == "show" && args.len() == 3 { emit(std.json.encode(read_run(p, args[2])?))?; return 0 }
+    fail ProjectError.Invalid { detail: "Invalid arguments; use --help" }
+}
+
+test "safe project names, paths and run ids" {
+    assert safe_name("nightly-qa_1")
+    assert !safe_name("../other")
+    assert safe_relative("tests/basic.flow.json")
+    assert !safe_relative("../other.json")
+    assert !safe_relative("/tmp/other.json")
+    assert !safe_relative("C:\\some.json")
+    assert !safe_relative("a/../b.json")
+    assert !safe_relative(".ghostrun-blood/project.json")
+    assert run_id_ok("r1798592400000-0123456789abcdef0123456789abcdef")
+    assert !run_id_ok("../../elsewhere")
+}

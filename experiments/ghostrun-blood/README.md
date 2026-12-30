@@ -1,13 +1,44 @@
-# GhostRun Blood experiment (0.0.2)
+# GhostRun Blood experiment (0.0.3)
 
 **Research prototype, not a replacement for GhostRun.** The existing CLI, npm package, browser automation, and release workflow stay unchanged. This is an isolated Linux x86-64 native API runner pinned to Blood 0.0.26. The compiler is pre-alpha and its HTTPS/TLS/crypto are unaudited. No production traffic, credentials or HTTPS are supported here.
 
 ## What works
 
-- Read GhostRun-export-style JSON containing a linear sequence of literal HTTP GET requests and supported response assertions against `http://127.0.0.1:<port>/...`. Each request must have one or more assertions before another request or the end; a flow is 2–128 action nodes. Nodes run in array order (as alpha.18 does). If edges are supplied, they must form the complete same linear chain; branches, cycles, partial and duplicate edges are rejected. Validate the entire flow before any network call. A flow is limited to 1 MiB of input text after reading.
+- Read GhostRun-export-style JSON containing a linear sequence of literal HTTP GET requests and supported response assertions against `http://127.0.0.1:<port>/...`. Each request must have one or more assertions before another request or the end; a flow is 2–128 action nodes. Nodes run in array order (as alpha.18 does). If edges are supplied, they must form the complete same linear chain; branches, cycles, partial and duplicate edges are rejected. Validate the entire flow before any network call. A flow is limited to 1 MiB via bounded regular-file reads; symbolic links are rejected.
 - `assert:response` types: `status` (explicit integer `expected`), `status:range` (explicit integer `min` and `max`), `body:contains` (nonempty literal string `expected`), `json:path` (explicit `path` and typed scalar `expected`), `json:exists` (non-null unique field at explicit `path`). Accept the legacy `assert` property or the experimental `assertType` property, but reject conflicting values. JSON paths support simple dot-separated object members (`$.user.id` or `user.id`), not arrays, brackets or wildcards. Typed comparison is deliberately stricter than alpha.18 string coercion: JSON numbers use their exact integer representation, strings must remain strings, and ambiguous duplicate path keys fail. Template substitutions, unknown executable fields, and unsupported actions are refused, never ignored.
 - Execute independently supplied flows and return one suite JSON result with pass/fail counters plus per-flow `steps` including sequence, node id, action, status, monotonic elapsed milliseconds and HTTP status (0 if no response). After a failed step, subsequent steps in that flow are marked skipped, without executing their requests; the next independent flow still runs. Output a JUnit testcase per flow, plus an explicit failed validation case for an empty suite. No body contents, headers, or credentials are stored in evidence. HTTP transport is Blood's client with a 2-second total timeout per request and 1 MiB response limit; no redirects or retries.
 - Positional CLI: `ghostrun-blood NEW_JUNIT_PATH [FLOW_JSON ...]`. Exit `0` for success, `1` for any failed/invalid/empty suite, `2` for usage or report I/O errors. Existing report destinations are refused; always use a fresh path and consider a run successful only if exit zero and the report exists. `--version` prints the experimental binary version. No AI calls or mutable flow repairs. File paths are explicitly chosen by the user.
+
+## Project workflow (new in 0.0.3)
+
+```sh
+# From a project directory with your exported flow files under tests/:
+ghostrun-blood init .
+ghostrun-blood suite:create . smoke tests/health.flow.json tests/profile.flow.json
+ghostrun-blood suite:list .
+ghostrun-blood suite:run . smoke
+ghostrun-blood history .
+ghostrun-blood show . r1798592400000-0123456789abcdef0123456789abcdef
+# Or run an ad-hoc group of flows:
+ghostrun-blood run . tests/health.flow.json
+```
+
+Use the actual run ID returned by a run for `show`. Project initialization creates a distinct `.ghostrun-blood/`, never the existing `.ghostrun/`. Suite manifests hold relative paths only. The path resolver rejects traversal, symbolic links, non-regular inputs and paths under `.ghostrun-blood`; `suite:create` validates every flow before saving the suite and refuses an existing name. It never executes a flow. No edit/delete/reset commands yet; use a new name instead of overwriting. Each execution reads current flow files, creates an exclusive OS-random ID directory with private permissions and appends evidence:
+
+```text
+.ghostrun-blood/
+  project.json            # versioned marker
+  suites/smoke.json        # explicit list of relative flow paths
+  runs/<runId>/            # gitignored
+    started
+    junit.xml
+    manifest.json          # suite and per-step JSON
+    complete               # written last after evidence is flushed
+```
+
+Successful completion is based on exit status and persisted evidence, not mere presence of a directory. `history` labels interrupted, unreadable or discordant XML/manifest records `incomplete`; `show` refuses such a record. Repeated/concurrent runs get separate directories. POSIX evidence files are mode 0600 and directories 0700. This is accidental-failure protection, not a signed tamper-proof ledger or an adversarial filesystem sandbox. Power-loss durability beyond checked file flushes is not yet proven. Keep the project on a trusted local filesystem.
+
+Try the real CLI with the [example](examples/smoke.flow.json). Start the local fixture (`python3 -m http.server 8765 --bind 127.0.0.1 --directory examples`) from the experiment directory, then use a separate new project directory with the example JSON copied to `smoke.flow.json`. Run `ghostrun-blood init .`, `ghostrun-blood suite:create . smoke smoke.flow.json`, `ghostrun-blood suite:run . smoke`, `ghostrun-blood history .`. Stop the fixture when finished.
 
 ## Build and validate
 
@@ -20,8 +51,9 @@ blood check
 blood test
 blood lint
 blood build -o ghostrun_blood
-./ghostrun_blood --version     # 0.0.2
+./ghostrun_blood --version     # 0.0.3
 python3 verify.py ./ghostrun_blood
+python3 verify_project.py ./ghostrun_blood
 ```
 
 `verify.py` starts a real ephemeral loopback HTTP server, invokes the built binary, parses JSON and XML, verifies ordered multi-step execution, fail-fast behavior, unsupported/malformed input, timeout, and no calls for invalid flows. Reports remain under a fresh temporary directory; no production inputs are necessary. Optional side-by-side comparison with the already installed **exact** alpha.18 CLI:
@@ -34,6 +66,8 @@ This tests comparable pass/fail/empty and multi-step fixture outcomes and compar
 
 ## Explicitly not supported yet
 
-Arbitrary graph traversal or branching, profiles/secrets, auth, headers, request bodies, cookies, non-GET methods, arbitrary URLs, HTTPS, template variables/extractors, parallel runs, browser actions, recording, repairs, MCP, SQLite run/history persistence, load testing, screenshots, Windows/macOS validation. Never use experimental output as a real production QA gate. Future work: persistence and richer HTTP semantics with equivalent evidence, audited transport before broadening network support, a Playwright bridge, and cross-platform builds. No npm tag or release is created from this experiment.
+Arbitrary graph traversal or branching, profiles/secrets, auth, headers, request bodies, cookies, non-GET methods, arbitrary URLs, HTTPS, template variables/extractors, parallel runs, browser actions, recording, repairs, MCP, SQLite database persistence (project-native append-only evidence is supported), load testing, screenshots, Windows/macOS validation. Never use experimental output as a real production QA gate. Future work: persistence and richer HTTP semantics with equivalent evidence, audited transport before broadening network support, a Playwright bridge, and cross-platform builds. No npm tag or release is created from this experiment.
 
 See [v0.0.2 multi-step benchmark](BENCHMARK-v0.0.2.md) for measured results and limitations.
+
+Product development and release gates: [ROADMAP.md](ROADMAP.md).

@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0",
+  "flow": {
+    "name": "Local health check",
+    "graph": {
+      "nodes": [
+        {"id":"get","type":"action","action":"http:request","method":"GET","url":"http://127.0.0.1:8765/health.json"},
+        {"id":"status","type":"action","action":"assert:response","assert":"status","expected":200},
+        {"id":"check","type":"action","action":"assert:response","assert":"json:path","path":"$.ok","expected":true}
+      ],
+      "edges": [{"source":"get","target":"status"},{"source":"status","target":"check"}]
+    }
+  }
+}
