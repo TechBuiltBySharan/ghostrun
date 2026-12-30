@@ -1,0 +1,13 @@
+{
+  "name": "mysql-staging",
+  "baseUrl": "https://staging.example.invalid",
+  "auth": { "strategy": "none" },
+  "services": {
+    "mysql": {
+      "connectionSecret": "GHOSTRUN_STAGING_MYSQL_URL",
+      "allowedHosts": ["staging-db.example.rds.amazonaws.com"],
+      "tlsCa": "amazon-rds",
+      "maxExecutionTimeMs": 5000
+    }
+  }
+}

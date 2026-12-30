@@ -20,6 +20,7 @@
  *   }
  */
 
+import './runtime-guard';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -28,6 +29,7 @@ import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveProjectRoot, buildProjectPaths } from './project-scope';
+import { listSqliteSuites, resolveSuiteToolArgs } from './mcp-suite-tools';
 
 const HOME_DIR = process.env.HOME || process.env.USERPROFILE || '.';
 const DATA_PATH = path.join(HOME_DIR, '.ghostrun');
@@ -40,6 +42,11 @@ function resolveDbPath(): string {
 
 // Path to the compiled CLI — same directory as this file
 const GHOSTRUN_BIN = path.join(__dirname, 'ghostrun.js');
+function getServerPackageVersion(): string {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')) as { version?: unknown };
+  if (typeof pkg.version !== 'string' || !pkg.version.trim()) throw new Error('GhostRun package.json has no valid version');
+  return pkg.version;
+}
 
 // ============================================
 // DATABASE (read-only helpers for list/get)
@@ -67,6 +74,23 @@ function mapFlow(r: FlowRow) {
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
+}
+// MCP lookup must not select the first arbitrary same-name/prefix record.
+function findFlowRow(db: Database.Database, query: string): FlowRow | undefined {
+  const exactId = db.prepare('SELECT * FROM flows WHERE id = ?').get(query) as FlowRow | undefined;
+  if (exactId) return exactId;
+  const match = (rows: FlowRow[]) => {
+    if (rows.length > 1) {
+      throw new Error(`Ambiguous flow "${query}". Use a full flow ID: ${rows.map(row => String(row.id)).sort().join(', ')}`);
+    }
+    return rows[0];
+  };
+  const exactNames = (db.prepare('SELECT * FROM flows').all() as FlowRow[]).filter(
+    row => String(row.name).trim().toLowerCase() === query.trim().toLowerCase(),
+  );
+  if (exactNames.length) return match(exactNames);
+  if (!query) return undefined;
+  return match(db.prepare('SELECT * FROM flows WHERE substr(id, 1, length(?)) = ?').all(query, query) as FlowRow[]);
 }
 function mapRun(r: RunRow) {
   return {
@@ -204,7 +228,7 @@ function runScrapeAndFlowViaCli(url: string, flowId: string, vars?: Record<strin
 // ============================================
 
 const server = new Server(
-  { name: 'ghostrun', version: '1.1.0' },
+  { name: 'ghostrun', version: getServerPackageVersion() },
   { capabilities: { tools: {} } }
 );
 
@@ -331,19 +355,20 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'list_suites',
-      description: 'List all saved GhostRun test suites in the current project\'s .ghostrun/suites/ directory.',
+      description: 'List saved GhostRun test suites and their flows from the same project-scoped SQLite database used by ghostrun suite:list.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
       name: 'run_suite',
-      description: 'Run a GhostRun test suite by name, optionally with a named profile. Returns suite results as JSON.',
+      description: 'Run a GhostRun test suite by name or ID, optionally with a named profile. Returns suite results as JSON.',
       inputSchema: {
         type: 'object',
         properties: {
-          suiteName: { type: 'string', description: 'Name of the suite to run (matches filename without .json)' },
-          profile: { type: 'string', description: 'Optional profile name to use when running the suite' },
+          suiteName: { type: 'string', minLength: 1, description: 'Suite name or ID (preferred)' },
+          suite: { type: 'string', minLength: 1, description: 'Alias for suiteName' },
+          profile: { type: 'string', minLength: 1, description: 'Optional profile name to use when running the suite' },
         },
-        required: ['suiteName'],
+        anyOf: [{ required: ['suiteName'] }, { required: ['suite'] }],
       },
     },
     {
@@ -416,8 +441,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { flowId } = toolArgs as { flowId: string };
         const db = openDb();
         if (!db) return error('No database found. Run `ghostrun init` first.');
-        const row = db.prepare('SELECT * FROM flows WHERE id LIKE ? OR name = ?').get(flowId + '%', flowId) as FlowRow | undefined;
-        db.close();
+        let row: FlowRow | undefined;
+        try { row = findFlowRow(db, flowId); } finally { db.close(); }
         if (!row) return error(`Flow not found: ${flowId}`);
         const flow = mapFlow(row);
         const graph = JSON.parse(flow.graph);
@@ -591,14 +616,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const { flowId } = toolArgs as { flowId: string };
         const db = openDb();
         if (!db) return error('No database found.');
-        const row = db.prepare('SELECT * FROM flows WHERE id LIKE ? OR name = ?').get(flowId + '%', flowId) as FlowRow | undefined;
-        if (!row) { db.close(); return error(`Flow not found: ${flowId}`); }
+        let row: FlowRow | undefined;
+        try { row = findFlowRow(db, flowId); } finally { db.close(); }
+        if (!row) return error(`Flow not found: ${flowId}`);
         const flow = mapFlow(row);
         // Use write connection for delete
         const writeDb = new Database(resolveDbPath());
         writeDb.prepare('DELETE FROM flows WHERE id = ?').run(flow.id);
         writeDb.close();
-        db.close();
         return text(`Deleted flow "${flow.name}" (${flow.id.slice(0, 8)})`);
       }
 
@@ -638,30 +663,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'list_suites': {
-        const suitesDir = path.join(process.cwd(), '.ghostrun', 'suites');
-        if (!fs.existsSync(suitesDir)) return text(JSON.stringify({ total: 0, suites: [] }, null, 2));
-        const files = fs.readdirSync(suitesDir).filter(f => f.endsWith('.json'));
-        const suites = files.map(f => {
-          try {
-            const content = JSON.parse(fs.readFileSync(path.join(suitesDir, f), 'utf8'));
-            return { name: path.basename(f, '.json'), ...content };
-          } catch {
-            return { name: path.basename(f, '.json'), error: 'Failed to parse' };
-          }
-        });
-        return text(JSON.stringify({ total: suites.length, suites }, null, 2));
+        const db = openDb();
+        try { return text(JSON.stringify(listSqliteSuites(db), null, 2)); }
+        finally { db?.close(); }
       }
 
       case 'run_suite': {
-        const { suiteName, profile } = toolArgs as { suiteName: string; profile?: string };
-        const args = ['suite:run', suiteName, '--ci', '--no-ai', '--output', 'json'];
-        if (profile) args.push('--profile', profile);
         try {
-          const result = await runCliJson(args);
-          return text(JSON.stringify(result, null, 2));
-        } catch (err) {
-          return error(err instanceof Error ? err.message : String(err));
-        }
+          const {suiteName,profile}=resolveSuiteToolArgs(toolArgs);
+          const args=['suite:run',suiteName,'--ci','--no-ai','--output','json'];
+          if (profile) args.push('--profile',profile);
+          const result=await runCliJson(args);
+          return text(JSON.stringify(result,null,2));
+        } catch (err) { return error(err instanceof Error ? err.message : String(err)); }
       }
 
       case 'list_repair_proposals': {

@@ -46,7 +46,7 @@ mkdirSync(home, { mode: 0o700 });
 const env = { HOME: home, USERPROFILE: home, GHOSTRUN_QUIET: '1', LANG: 'C.UTF-8',
   // Retain OS execution/runtime variables only; no inherited API/provider keys.
   ...Object.fromEntries(['PATH', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'LD_LIBRARY_PATH'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
-  TMPDIR: root, TEMP: root, TMP: root
+  TMPDIR: root, TEMP: root, TMP: root, PLAYWRIGHT_BROWSERS_PATH: join(root, 'missing-browser-cache')
 };
 const events = [];
 const server = createServer((request, response) => {
@@ -141,9 +141,14 @@ try {
   const origin = 'http://127.0.0.1:'+server.address().port;
   const project = workspace('fresh');
   await prepare('fresh',project,current,origin,true);
-  const doctor = await run('fresh-doctor',project,current,['doctor']);
+  const doctor = await run('fresh-doctor',project,current,['doctor'],1);
   const plainDoctor = doctor.replace(/\x1b\[[0-9;]*m/g, '');
   assert.match(plainDoctor, /\[\s*OK\s*\] Node\.js >= 22\.14\.0 and Node-API >= 10/);
+
+  assert.match(plainDoctor, /\[\s*OK\s*\] Project database/);
+  assert.match(plainDoctor, /\[\s*OK\s*\] Project workspace initialised/);
+  assert.match(plainDoctor, /\[\s*FAIL\s*\] Playwright Chromium browser/);
+  assert.equal((plainDoctor.match(/\[\s*FAIL\s*\]/g) || []).length, 1, plainDoctor);
 
   const pass = await suite('fresh-pass',project,current,'pass',true,1);
   const fail = await suite('fresh-fail',project,current,'fail',false,1);
@@ -155,7 +160,7 @@ try {
   assert.equal(freshSnapshot.tables.suites.length,3);
   assert.equal(freshSnapshot.tables.suite_flows.length,2);
   assert.equal(freshSnapshot.tables.runs.length,3);
-  assert.equal(freshSnapshot.userVersion,8);
+  assert.equal(freshSnapshot.userVersion,9);
   for (const result of [pass,fail,repeat]) for (const item of result.runIds) {
     assert(freshSnapshot.tables.runs.some(x=>x.id===item.runId),'Persisted run lost');
     assert(freshSnapshot.tables.steps.some(x=>x.run_id===item.runId),'Persisted steps lost');
@@ -171,8 +176,9 @@ try {
     assert.equal(before.userVersion,8);
     const newRun = await suite('new-pass',old,current,'pass',true,1);
     const after = dbSnapshot(old);
-    assert.equal(after.userVersion,before.userVersion);
-    assert.deepEqual(after.schema,before.schema);
+    assert.equal(after.userVersion,9);
+    assert(after.schema.some(row => row.name === 'flow_import_history'), 'Additive import-history migration missing');
+    assert.deepEqual(after.schema.filter(row => row.name !== 'flow_import_history'),before.schema);
     // Existing startup disk sync updates flow.updated_at even when the graph
     // is unchanged; preserve every substantive field/ID and all other rows.
     const flowContents = rows => rows.map(({ updated_at, ...rest }) => rest);

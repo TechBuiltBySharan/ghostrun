@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [22.x, 24.x]
+        node: [22.14.0, 22.x, 24.x]
     services:
       mysql:
         image: mysql:8.4

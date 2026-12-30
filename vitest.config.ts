@@ -32,6 +32,8 @@ export default defineConfig({
     // 30 s is enough headroom for browser/API tests
     testTimeout: 30000,
     hookTimeout: 30000,
+    // Multiple actual browser and subprocess suites should not oversubscribe CI runners.
+    ...(isCI ? {maxWorkers: 2} : {}),
 
     // Verbose in watch mode so output is readable; default (dot) in CI
     reporter: isCI ? 'default' : 'verbose',

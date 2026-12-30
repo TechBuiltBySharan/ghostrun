@@ -60,9 +60,9 @@ function env(): Record<string, string> {
   };
 }
 
-function run(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+function run(args: string[], extraEnv: Record<string,string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolveRun, reject) => {
-    execFile(process.execPath, [cli, ...args], { cwd: workspace, env: env(), timeout: 60_000 },
+    execFile(process.execPath, [cli, ...args], { cwd: workspace, env: {...env(),...extraEnv}, timeout: 60_000 },
       (err, stdout, stderr) => {
         if (err && typeof err.code !== 'number') { reject(err); return; }
         resolveRun({ code: err ? Number(err.code) : 0, stdout, stderr });
@@ -115,6 +115,69 @@ afterAll(async () => {
 });
 
 describe('suite QA gate', () => {
+  it('discovers SQLite suites with CLI parity, package version and validated MCP aliases', async () => {
+    const transport = new StdioClientTransport({ command: process.execPath, args:[join(root,'mcp-server.js')],cwd:workspace,env:env() });
+    const client=new Client({name:'suite-discovery-test',version:'1.0.0'},{capabilities:{}});
+    try {
+      await client.connect(transport);
+      const {version}=JSON.parse(readFileSync(join(root,'package.json'),'utf8')) as {version:string};
+      const cliVersion=await run(['--version']); expect(cliVersion.code,cliVersion.stderr).toBe(0); expect(cliVersion.stdout.trim()).toBe(version);
+      expect(client.getServerVersion()).toMatchObject({name:'ghostrun',version});
+      const {tools}=await client.listTools();
+      expect(tools.find(t=>t.name==='run_suite')?.inputSchema.properties).toHaveProperty('suiteName');
+      expect(tools.find(t=>t.name==='run_suite')?.inputSchema.properties).toHaveProperty('suite');
+      const cliList=await run(['suite:list']); expect(cliList.code,cliList.stdout+cliList.stderr).toBe(0);
+      const listed=await client.callTool({name:'list_suites',arguments:{}});
+      expect(listed.isError).not.toBe(true);
+      const list=JSON.parse((listed.content as Array<{text:string}>)[0]!.text);
+      expect(list.total).toBe(5);
+      expect(Object.fromEntries(list.suites.map((s:{name:string;flowCount:number})=>[s.name,s.flowCount]))).toEqual({empty:0,pass:1,mixed:2,noop:1,selector:1});
+      for (const suite of list.suites) {
+        const line=cliList.stdout.split('\n').find(l=>l.includes(suite.id.slice(0,8)));
+        expect(line).toContain(suite.name);
+        expect(line?.trim().endsWith(String(suite.flowCount))).toBe(true);
+      }
+      expect(list.suites.find((s:{name:string})=>s.name==='mixed').flows.map((f:{flowName:string;orderIndex:number})=>[f.flowName,f.orderIndex])).toEqual([['Healthy',0],['Wrong status <&>',1]]);
+      for (const suite of ['pass',list.suites.find((s:{name:string})=>s.name==='pass').id]) {
+        const result=await client.callTool({name:'run_suite',arguments:{suite}});
+        expect(result.isError).not.toBe(true);
+        expect(JSON.parse((result.content as Array<{text:string}>)[0]!.text)).toMatchObject({suite:'pass',success:true,ci:true});
+      }
+      for (const args of [{},{suite:''},{suite:42},{suite:'--parallel'},{suite:'pass',suiteName:'mixed'},{suite:'pass',profile:''}]) {
+        const rejected=await client.callTool({name:'run_suite',arguments:args});
+        expect(rejected.isError).toBe(true);
+        expect((rejected.content as Array<{text:string}>)[0]!.text).toMatch(/suiteName|suite|profile/i);
+      }
+    } finally {await client.close()}
+  },60_000);
+
+  it('returns config exit 2 and pure JSON for malformed commands; report hints stay on stderr',async()=>{
+    for(const args of [['not-a-real-command'],['run'],['run','--ci'],['run','Healthy','--profile'],['run','Healthy','--profile','missing-profile'],['run','unknown-flow']]) {
+      const result=await run([...args,'--output','json'],{NO_COLOR:'1'});
+      expect(result.code,args.join(' ')+result.stderr).toBe(2);
+      expect(JSON.parse(result.stdout).passed).toBe(false);
+    }
+    for(const entry of [{name:'Healthy',code:0,passed:true},{name:'Wrong status <&>',code:1,passed:false}]) {
+      const result=await run(['run',entry.name,'--ci','--no-ai','--output','json','--reporter','junit'],{NO_COLOR:'1'});
+      expect(result.code,result.stdout+result.stderr).toBe(entry.code);
+      const json=JSON.parse(result.stdout); expect(json.passed).toBe(entry.passed);
+      expect(json.steps).toHaveLength(2);
+      expect(result.stderr).toContain('JUnit report:');
+      expect(readFileSync(json.junitPath,'utf8')).toContain(entry.passed?'failures="0"':'failures="1"');
+    }
+  },60_000);
+
+  it('doctor fails required checks but optional services do not fail a healthy project',async()=>{
+    const result=await run(['doctor'],{PLAYWRIGHT_BROWSERS_PATH:join(workspace,'nonexistent-browser-cache'),ANTHROPIC_API_KEY:'',NO_COLOR:'1'});
+    expect(result.code,result.stdout+result.stderr).toBe(1);
+    expect(result.stdout).toMatch(/FAIL.*Playwright Chromium browser/);
+    // Full Chromium binary is installed by CI; local headless-only runs can
+    // validate the failed required check without claiming this positive gate.
+    const regular=await run(['doctor'],{NO_COLOR:'1'});
+    if(regular.stdout.includes('binary not found') && process.env.CI !== 'true') return;
+    expect(regular.code,regular.stdout+regular.stderr).toBe(0);
+  },60_000);
+
   it('fails missing and empty suites and writes explicit failed JUnit instead of a stale pass', async () => {
     const file = join(workspace, 'suite.xml');
     for (const name of ['missing', 'empty']) {
@@ -166,7 +229,7 @@ describe('suite QA gate', () => {
 
   it('rejects an unknown explicit profile instead of running against a fallback', async () => {
     const result = await run(['suite:run', 'pass', '--profile', 'missing-profile', '--ci', '--output', 'json']);
-    expect(result.code).toBe(1);
+    expect(result.code).toBe(2);
     expect(JSON.parse(result.stdout)).toMatchObject({ success: false, total: 0, error: 'Profile not found: missing-profile' });
   });
 

@@ -25,7 +25,7 @@ Complete reference for the `ghostrun` command-line tool.
 | `flow:fix` | `ghostrun flow:fix <id\|name>` | Interactively repair broken selectors in a flow | `ghostrun flow:fix login-flow` |
 | `flow:delete` | `ghostrun flow:delete <id\|name>` | Delete a flow permanently | `ghostrun flow:delete abc12345` |
 | `flow:export` | `ghostrun flow:export <id\|name>` | Export a flow to a `.flow.json` file in the current directory | `ghostrun flow:export login-flow` |
-| `flow:import` | `ghostrun flow:import <file>` | Import a flow from a `.flow.json` file | `ghostrun flow:import login-flow.flow.json` |
+| `flow:import` | `ghostrun flow:import <file> [--as-new]` | Alpha.20 candidate: import a `.flow.json` file in place for a matching flow, retaining identity/version; use `--as-new` for a deliberately distinct unique-name import. Duplicate names are errors. | `ghostrun flow:import login-flow.flow.json` |
 | `flow:rename` | `ghostrun flow:rename <id\|name> <new-name>` | Rename a flow | `ghostrun flow:rename abc12345 "New Login"` |
 | `flow:clone` | `ghostrun flow:clone <id\|name>` | Duplicate a flow (appends " (copy)" to name) | `ghostrun flow:clone login-flow` |
 | `flow:dedupe` | `ghostrun flow:dedupe [--apply] [--json]` | Find flows duplicated by identical name+graph content; dry-run by default, keeps the copy with the most run history (ties broken by oldest) | `ghostrun flow:dedupe --apply` |
@@ -163,7 +163,7 @@ Flags are passed after the command and flow ID/name.
 | `--trace` | `run` | Record a Playwright trace file for post-run inspection (saved to `.ghostrun/runs/<run-id>/trace.zip`) | `ghostrun run login-flow --trace` |
 | `--profile <name>` | `run`, `suite:run`, `monitor` | Target environment profile | `ghostrun run login-flow --profile staging` |
 | `--account <id>` | `run`, `suite:run`, `monitor` | Role: `superadmin`, `admin`, `manager`, or `guest` | `ghostrun run checkout --profile staging --account manager` |
-| `--var <key=value>` | `run`, `suite:run` | Pass a flow variable at runtime; repeatable | `ghostrun run login-flow --var USERNAME=alice --var PASSWORD=secret` |
+| `--var <key=value>` | `run`, `suite:run` | Pass a flow variable at runtime; repeatable; highest priority for initial inputs | `ghostrun run login-flow --var USERNAME=alice` |
 | `--interval <s>` | `monitor` | Loop: re-run the flow every N seconds (minimum 1; default 60) | `ghostrun monitor price-flow --interval 30` |
 | `--parallel` | `suite:run` | Run suite flows in parallel | `ghostrun suite:run smoke --parallel` |
 | `--vus <n>` | `perf:run`, `perf:export` | Number of virtual users for load test | `ghostrun perf:run login-flow --vus 50` |
@@ -191,7 +191,7 @@ Flags are passed after the command and flow ID/name.
 
 ## Flow JSON Format
 
-Flows are stored internally in SQLite and can be exported with `ghostrun flow:export`. The exported file format is:
+Flows are stored internally in SQLite and can be exported with `ghostrun flow:export`. A shortened example of the exported file format is shown below (the graph would contain its actual action nodes and edges):
 
 ```json
 {
@@ -203,7 +203,7 @@ Flows are stored internally in SQLite and can be exported with `ghostrun flow:ex
     "appUrl": "https://app.example.com",
     "graph": {
       "appUrl": "https://app.example.com",
-      "nodes": [...],
+      "nodes": [],
       "edges": []
     }
   }
@@ -225,7 +225,7 @@ Each node in `graph.nodes` has at minimum:
 
 ### Complete flow JSON example
 
-The example below shows all supported action types. The `eval` action is disabled unless the trusted project config explicitly sets `policies.allowPageScripts=true`:
+The example below shows supported action types. The `eval` action is disabled unless the trusted project config explicitly sets `policies.allowPageScripts=true` (see [page script migration](#page-script-migration)):
 
 ```json
 {
@@ -377,7 +377,7 @@ The example below shows all supported action types. The `eval` action is disable
           "label": "Set localStorage", "value": "theme=dark" },
 
         { "id": "n45", "type": "action", "action": "eval",
-          "label": "Run custom JS", "value": "window.sessionStorage.clear()" },
+          "label": "Run trusted fixture JS", "value": "document.title = 'GhostRun fixture'" },
 
         { "id": "n46", "type": "action", "action": "iframe:enter",
           "label": "Enter iframe", "selector": "iframe#payment-frame" },
@@ -467,7 +467,7 @@ The example below shows all supported action types. The `eval` action is disable
 | `cookie:set` | `value` | — | `value` = `"name=val;domain=example.com"` |
 | `cookie:clear` | — | — | Clears all cookies |
 | `storage:set` | `value` | — | `value` = `"key=value"`, sets `localStorage` |
-| `eval` | `value` | — | Executes JavaScript on the page |
+| `eval` | `value` | — | Executes JavaScript on the page; disabled by default in all modes unless the trusted project explicitly opts in |
 | `iframe:enter` | `selector` | — | Switches action context into an iframe |
 | `iframe:exit` | — | — | Returns to main frame context |
 | `http:request` | `method`, `url` | `headers`, `body`, `auth` | Makes an HTTP request outside the browser |
@@ -487,7 +487,7 @@ The example below shows all supported action types. The `eval` action is disable
 | `webhook:assert` | `path` or `variable` | `assertions` or `value`+`expected` | Assert JSON fields on webhook body |
 | `assert:webhook-signature` | `secretSecret` or `secret` | `header`, `algorithm`, `prefix`, `path` | Verify HMAC signature (Razorpay, Meta, etc.) |
 | `services:seed` | — | — | Run SQL fixtures from `profile.services.postgres.fixtures` |
-| `db:query` | `value` or `sql` | `params`, `variable`, `databaseEngine` | Query PostgreSQL; experimental local MySQL fixture support in alpha.19 |
+| `db:query` | `value` or `sql` | `params`, `variable`, `databaseEngine` | Query PostgreSQL; experimental alpha.19 local MySQL fixtures and alpha.20 candidate authorized staging TLS support |
 | `db:assert` | `value` or `sql`, `expected` | `assertType`, `params`, `databaseEngine` | SQL assertion (`scalar`, `count`, `empty`, `contains`) |
 
 ---
@@ -568,13 +568,32 @@ Legacy colon commands (`profile:list`, `flow:schedule`, etc.) are **removed** �
 
 ### Variables in flows
 
-Use `{{VAR_NAME}}` placeholders in `value`, `url`, and other string fields. Variables are resolved at runtime from (in order):
+Use `{{VAR_NAME}}` placeholders in `value`, `url`, and other string fields. In the alpha.20 candidate, initial inputs resolve in this order (highest to lowest):
 
 1. `--var KEY=value` flags on the command line
-2. The active profile's `variables` map
-3. The active environment's variables
-4. Variables extracted by earlier `extract`, `extract:json`, or `set:variable` steps
-5. A `.ghostrun.env` file in the current working directory
+2. The selected profile's `variables` map
+3. The project-root `.ghostrun.env` file
+4. The process environment (`process.env`)
+
+Variables set or extracted during a flow (`set:variable`, `extract`, `extract:json`) are runtime state used by subsequent steps; this is separate from initial input precedence. An unresolved placeholder fails the flow (exit 1). Do not place real secrets in committed profiles, flow files or command-line arguments; prefer the process/CI secret store and a gitignored `.ghostrun.env` for local fixtures.
+
+### Page script migration
+
+A page script can exercise the full browser page context and its session permissions. It is disabled by default, in interactive and CI runs, even if a global setting opts in. Existing `eval` nodes do not need a schema change; they now require an explicit trusted-project policy.
+
+Before (or if omitted):
+
+```json
+{ "policies": { "allowPageScripts": false } }
+```
+
+After, only after reviewing the flow and target: merge this property into the project's `.ghostrun/config.json`, retaining unrelated settings.
+
+```json
+{ "policies": { "allowPageScripts": true } }
+```
+
+This allows reviewed page scripts, not arbitrary untrusted imports. Prefer built-in assertions/actions for normal tests, and never run against production credentials. With no opt-in, an `eval` action fails the flow (exit 1); `ghostrun audit` warns about enabled page scripts.
 
 ---
 
@@ -587,8 +606,7 @@ Profiles are stored as JSON files under `.ghostrun/profiles/<name>.json`.
   "name": "staging",
   "baseUrl": "https://staging.example.com",
   "variables": {
-    "USERNAME": "testuser@example.com",
-    "API_KEY": "sk-staging-abc123"
+    "USERNAME": "testuser@example.invalid"
   },
   "auth": {
     "strategy": "bearer-token",
@@ -624,11 +642,24 @@ Profiles are stored as JSON files under `.ghostrun/profiles/<name>.json`.
 | `services.email` | object | **Optional** — Mailpit config for magic-link flows |
 | `services.webhook` | object | **Optional** — local hook catcher |
 | `services.postgres` | object | **Optional** — SQL fixture connection + files |
-| `services.mysql` | object | **Experimental / branch only** — read-only loopback test fixture; raw SQL and bound `?` parameters. No production database support. |
+| `services.mysql` | object | **Experimental** — alpha.19 read-only loopback fixtures; alpha.20 candidate allows explicitly authorized remote staging over verified TLS. Read-only queries with bound `?` parameters; no production database support. |
+| `services.mysql.allowedHosts` | array of strings | Alpha.20 candidate exact intended remote staging certificate DNS names; no wildcard or suffix authorization. Literal IP endpoints are not supported in this initial staging pilot. |
+| `services.mysql.tlsCa` | string (optional) | `amazon-rds` loads the bundled RDS CA profile from `aws-ssl-profiles`; otherwise give a trusted PEM CA file path. Omit for default system CA trust. |
+| `services.mysql.maxExecutionTimeMs` | number (optional) | Read-only query time budget in milliseconds; default `5000`. |
+
+### Remote MySQL staging opt-in (alpha.20 candidate)
+
+Use only an isolated authorized staging endpoint and a separate least-privilege reader with SELECT/USAGE grants limited to the intended schema/table/view. Enforce independently the database account's restrictions; GhostRun is not an authorization firewall. Do not grant INSERT, UPDATE, DELETE, CREATE, DROP, FILE or administrator privileges. Production is unsupported.
+
+Both the trusted project config `policies.allowRemoteMysql=true` and exact certificate DNS hostname entries in the profile's `services.mysql.allowedHosts` are required. Remote connections must verify TLS certificate-chain and hostname identity. Use the DNS name on the database certificate, not an IP endpoint in this initial pilot. `services.mysql.tlsCa` may name a trusted CA PEM file or `amazon-rds` (the RDS CA profile from `aws-ssl-profiles`); omit it for system CA trust. No disabled certificate checks or plaintext fallback. Default `services.mysql.maxExecutionTimeMs` is 5,000 ms; GhostRun applies `SET SESSION sql_select_limit = 1000` (a default limit, not a guarantee against expensive or sensitive queries). See [the staging TLS guide](docs/mysql-staging-tls.md) and [fixture guide](docs/mysql-fixture-experiment.md) for exact setup and example profile. Never commit connection credentials or send raw query results outside the authorized staging environment.
 
 See `templates/ghostrun-profile-staging-minimal.json` (creds only), `templates/ghostrun-profile-staging-otp-example.json` (phone OTP), and `templates/ghostrun-profile-staging-example.json` (with optional services).
 
 ---
+
+## MCP suite compatibility (alpha.20 candidate)
+
+Use `list_suites` to discover named suites and `run_suite` to run one. Pass `{"suiteName":"smoke","profile":"staging"}` or the equivalent alias `{"suite":"smoke","profile":"staging"}`. The suite runner uses CI/no-AI mode and returns the actual run result, not merely the success of the RPC. `get_status` reports the installed GhostRun package and native SQLite versions; compare them to the CLI/runtime requirements when diagnosing native installation problems.
 
 ## JUnit XML Output Format
 
@@ -664,6 +695,8 @@ When `--reporter junit` is passed, GhostRun writes a JUnit-compatible XML file t
 
 | Code | Meaning |
 |------|---------|
-| `0` | All flows and steps passed |
-| `1` | One or more flows (or steps) failed |
-| `2` | Configuration error (missing required argument, invalid flag, or unknown command) |
+| `0` | All requested flows and steps passed |
+| `1` | One or more flows/steps failed, including unresolved placeholders or page-script policy rejection |
+| `2` | Configuration/usage/runtime prerequisite error (missing required argument, unknown command, invalid flag, explicit profile not found, or Node below 22.14.0) |
+
+These exit-code distinctions describe the unreleased alpha.20 candidate. A missing or empty suite must not pass.
