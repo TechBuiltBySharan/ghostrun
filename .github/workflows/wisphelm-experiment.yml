@@ -19,6 +19,20 @@ jobs:
         working-directory: experiments/wisphelm-blood
     steps:
       - uses: actions/checkout@v5
+      - name: Install Clang 19 from the signed LLVM repository on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm-key.asc"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/llvm-key.asc" | awk -F: '$1=="fpr" {print $10; exit}')
+          test "$fingerprint" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+          sudo install -m 0644 "$RUNNER_TEMP/llvm-key.asc" /usr/share/keyrings/wisphelm-llvm.asc
+          echo 'deb [signed-by=/usr/share/keyrings/wisphelm-llvm.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main' | sudo tee /etc/apt/sources.list.d/wisphelm-llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-19 lld-19
+          clang-19 --version
+          echo "BLOOD_CC=/usr/bin/clang-19" >> "$GITHUB_ENV"
+          echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
       - name: Install checksum-pinned Blood and Chrome for Testing
         shell: bash
         run: |
