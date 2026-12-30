@@ -13,6 +13,20 @@ suite('MySQL fixture through exact built CLI', () => {
   test('read-only queries, assertion failure and forbidden mutation are fail-closed', async () => {
     const opts = parseMysqlFixtureUrl(fixtureUrl!);
     if (opts.database !== 'ghostrun_fixture' || opts.user !== 'ghostrun_reader') throw new Error('Refusing non-fixture database/user');
+    // Distinguish SDK connection/authentication from adapter execution.
+    // Only this dedicated fixture credential is accepted above; never print URL or password.
+    const { createConnection } = await import('mysql2/promise');
+    try {
+      const probe = await createConnection({ ...opts, connectTimeout: 5000, multipleStatements: false,
+        supportBigNumbers: true, bigNumberStrings: true });
+      try { await probe.query('SELECT 1'); } finally { probe.destroy(); }
+    } catch (error) {
+      const info = error as { code?: unknown; errno?: unknown; sqlState?: unknown; message?: unknown };
+      let safe = String(info.message ?? 'no message');
+      for (const value of [fixtureUrl!, opts.password, opts.user]) safe = safe.split(value).join('[REDACTED]');
+      safe = safe.replace(/mysql:\/\/[^\s<>"']+/g, '[REDACTED]');
+      throw new Error(`Synthetic driver connection check failed: ${String(info.code ?? '')} ${String(info.errno ?? '')} ${String(info.sqlState ?? '')} ${safe.slice(0,250)}`);
+    }
     const direct = await runMysqlReadOnlyQuery('GHOSTRUN_MYSQL_TEST_URL', 'SELECT id FROM contacts WHERE tenant_id = ?', ['alpha']);
     expect(direct).toEqual([{id:'mine'}]);
     const home = mkdtempSync(join(tmpdir(), 'ghostrun-mysql-cli-'));
