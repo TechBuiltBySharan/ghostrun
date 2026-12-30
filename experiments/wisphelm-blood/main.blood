@@ -1,0 +1,204 @@
+namespace phantom_blood
+
+// Experimental local adapter. Never connect to personal profiles, arbitrary CDP endpoints,
+// remote hosts, credentials or HTTPS. The launcher supplies a disposable page endpoint
+// and a trusted inert HTTP fixture. All CDP methods and JS expressions are fixed.
+
+@derive(Copy)
+enum ProbeError { Invalid, Connect, Transport, Protocol, Navigate, NotReady, TitleMismatch }
+
+@derive(std.Json)
+struct Evidence {
+    passed: bool,
+    stage: str,
+    durationMs: u64,
+}
+
+fn unique(v: std.json.Value, key: str) -> std.json.Value fails { ProbeError } {
+    match v {
+        .Object { keys, .. } => {
+            let count: u64 = 0
+            for i in 0u64..keys.len() {
+                if keys.get(i) == key { count += 1 }
+            }
+            if count != 1 { fail ProbeError.Protocol }
+            v.get(key) ?? fail ProbeError.Protocol
+        },
+        _ => fail ProbeError.Protocol,
+    }
+}
+
+fn has(v: std.json.Value, key: str) -> bool {
+    match v {
+        .Object { keys, .. } => {
+            for i in 0u64..keys.len() {
+                if keys.get(i) == key { return true }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+fn object_unique(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, .. } => {
+            let seen: Vec<str> = []
+            for i in 0u64..keys.len() {
+                let k = keys.get(i)
+                if seen.contains(k) { return false }
+                seen.push(k.clone())
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+fn allowed_port(url: str, prefix: str) -> u64 fails { ProbeError } {
+    if !url.starts_with(prefix) || url.len() > 256 { fail ProbeError.Invalid }
+    let sl = url.find_from("/", prefix.len()) ?? fail ProbeError.Invalid
+    let port = std.num.parse_u64(url[prefix.len()..sl]) ?? fail ProbeError.Invalid
+    if port < 1 || port > 65535 { fail ProbeError.Invalid }
+    for i in prefix.len()..sl {
+        let b = url.byte(i)
+        if b < '0' || b > '9' { fail ProbeError.Invalid }
+    }
+    sl
+}
+
+fn allowed_fixture(url: str) -> bool {
+    let sl = allowed_port(url, "http://127.0.0.1:") ?? return false
+    url[sl..url.len()] == "/fixture"
+}
+
+fn allowed_ws(url: str) -> bool {
+    let sl = allowed_port(url, "ws://127.0.0.1:") ?? return false
+    let path = url[sl..url.len()]
+    let prefix = "/devtools/page/"
+    if !path.starts_with(prefix) || path.len() <= prefix.len() { return false }
+    for i in prefix.len()..path.len() {
+        let b = path.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+fn request(mut conn: http.WsConn, id: u64, method: str, params: str, deadline: u64) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ProbeError } {
+    let message = "{\"id\":$id,\"method\":${std.json.encode(method)},\"params\":$params}"
+    conn.send_text(message, deadline) ?? fail ProbeError.Transport
+    for _ in 0u64..128u64 {
+        if std.sys.Clock.now() >= deadline { fail ProbeError.Transport }
+        let next = conn.next_event(deadline) ?? fail ProbeError.Transport
+        let .Some(event) = move next else { fail ProbeError.Transport }
+        match move event {
+            http.WsEvent.Message(http.WsMessage.Text(text)) => {
+                let value = std.json.Value.parse(text) ?? fail ProbeError.Protocol
+                if !object_unique(value) { fail ProbeError.Protocol }
+                if has(value, "id") {
+                    let reply_id = unique(value, "id")?.as_u64() ?? fail ProbeError.Protocol
+                    if reply_id != id || has(value, "error") || has(value, "method") { fail ProbeError.Protocol }
+                    let result = unique(value, "result")?
+                    if !object_unique(result) { fail ProbeError.Protocol }
+                    return result
+                }
+                // Ignore asynchronous CDP events only if shaped like actual events.
+                let method_name = unique(value, "method")?.as_str() ?? fail ProbeError.Protocol
+                if method_name.is_empty() || has(value, "result") || has(value, "error") { fail ProbeError.Protocol }
+            },
+            http.WsEvent.Ping(_) | http.WsEvent.Pong(_) => (),
+            _ => fail ProbeError.Transport,
+        }
+    }
+    fail ProbeError.Protocol
+}
+
+fn probe(ws: str, fixture: str, expected: str) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ProbeError } {
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: 1500, client: http.WsClientConfig { max_frame_bytes: 65536, max_message_bytes: 65536, max_header_bytes: 8192 } }
+    let conn = http.WsConn.connect(ws, [], .None, config) ?? fail ProbeError.Connect
+    defer conn.close(http.WsClose.normal(), 200)
+    let deadline = http.read_deadline(std.sys.Clock.now(), 5000)
+    let _ = request(mut conn, 1, "Page.enable", "{}", deadline)?
+    let nav = request(mut conn, 2, "Page.navigate", "{\"url\":${std.json.encode(fixture)}}", deadline)?
+    if has(nav, "errorText") {
+        let err = unique(nav, "errorText")?.as_str() ?? fail ProbeError.Protocol
+        if !err.is_empty() { fail ProbeError.Navigate }
+    }
+    let frame = unique(nav, "frameId")?.as_str() ?? fail ProbeError.Protocol
+    if frame.is_empty() { fail ProbeError.Navigate }
+    // Poll the actual document, not just title or navigation command completion.
+    // No supplied script, selector or executable flags are accepted.
+    let expression = "JSON.stringify({href:document.URL,title:document.title,ready:document.readyState})"
+    let params = "{\"expression\":${std.json.encode(expression)},\"returnByValue\":true}"
+    for i in 0u64..100u64 {
+        if std.sys.Clock.now() >= deadline { fail ProbeError.NotReady }
+        let evaluated = request(mut conn, i + 3, "Runtime.evaluate", params, deadline)?
+        if has(evaluated, "exceptionDetails") { fail ProbeError.Protocol }
+        let result = unique(evaluated, "result")?
+        if (unique(result, "type")?.as_str() ?? "") != "string" { fail ProbeError.Protocol }
+        let state = std.json.Value.parse(unique(result, "value")?.as_str() ?? fail ProbeError.Protocol) ?? fail ProbeError.Protocol
+        let href = unique(state, "href")?.as_str() ?? fail ProbeError.Protocol
+        let title = unique(state, "title")?.as_str() ?? fail ProbeError.Protocol
+        let ready = unique(state, "ready")?.as_str() ?? fail ProbeError.Protocol
+        if href == fixture && ready == "complete" {
+            if title != expected { fail ProbeError.TitleMismatch }
+            return true
+        }
+        // about:blank and this fixture are the only supported navigation states.
+        if href != fixture && href != "about:blank" { fail ProbeError.Navigate }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail ProbeError.NotReady
+}
+
+fn stage(e: ProbeError) -> str {
+    match e {
+        .Invalid => "invalid_input",
+        .Connect => "connect_failed",
+        .Transport => "transport_failed_or_timeout",
+        .Protocol => "cdp_protocol_error",
+        .Navigate => "navigation_failed",
+        .NotReady => "document_not_ready",
+        .TitleMismatch => "title_mismatch",
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--version" {
+            std.sys.Stdio.write_out("0.0.1\n") ?? return 2
+            return 0
+        }
+        let begin = std.sys.Clock.now()
+        if args.len() != 3 || !allowed_ws(args[0]) || !allowed_fixture(args[1]) || args[2].is_empty() || args[2].len() > 256 {
+            std.sys.Stdio.write_out("{\"passed\":false,\"stage\":\"invalid_input\",\"durationMs\":0}\n") ?? return 2
+            return 2
+        }
+        let status = try {
+            let passed = probe(args[0], args[1], args[2])?
+            if passed { "passed" } else { "protocol_error" }
+        } catch { e => stage(e) }
+        let end = std.sys.Clock.now()
+        let evidence = Evidence { passed: status == "passed", stage: status, durationMs: if end >= begin { (end - begin) / 1_000_000 } else { 0 } }
+        std.sys.Stdio.write_out("${std.json.encode(evidence)}\n") ?? return 2
+        if evidence.passed { 0 } else { 1 }
+    }
+}
+
+test "literal loopback addresses only" {
+    assert allowed_ws("ws://127.0.0.1:1234/devtools/page/AB-34")
+    assert !allowed_ws("ws://localhost:1234/devtools/page/AB-34")
+    assert !allowed_ws("ws://127.0.0.1:1234/devtools/browser/AB")
+    assert !allowed_ws("ws://127.0.0.1:0/devtools/page/A")
+    assert !allowed_ws("ws://127.0.0.1:1234/devtools/page/A?q=1")
+    assert !allowed_ws("ws://127.0.0.1:1234/devtools/page/")
+    assert allowed_fixture("http://127.0.0.1:8888/fixture")
+    assert !allowed_fixture("http://localhost:8888/fixture")
+    assert !allowed_fixture("http://127.0.0.1:8888/fixture/extra")
+    assert !allowed_fixture("https://127.0.0.1:8888/fixture")
+}

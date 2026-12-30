@@ -1,0 +1,45 @@
+name: Wisphelm experiment
+on:
+  push:
+    branches: [experiment/wisphelm-blood]
+    paths:
+      - 'experiments/wisphelm-blood/**'
+      - '.github/workflows/wisphelm-experiment.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-cdp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: experiments/wisphelm-blood
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install checksum-pinned Blood and Chrome for Testing
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang --version
+          blood_dir="$RUNNER_TEMP/blood-0.0.26"
+          chrome_dir="$RUNNER_TEMP/chrome-for-testing-159"
+          mkdir -p "$blood_dir" "$chrome_dir"
+          curl --fail --location --silent --show-error https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz -o "$blood_dir/blood.tar.gz"
+          echo '48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz' | (cd "$blood_dir" && sha256sum -c -)
+          tar -xzf "$blood_dir/blood.tar.gz" -C "$blood_dir"
+          echo "$blood_dir" >> "$GITHUB_PATH"
+          curl --fail --location --silent --show-error https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip -o "$chrome_dir/chrome.zip"
+          echo '698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802  chrome.zip' | (cd "$chrome_dir" && sha256sum -c -)
+          unzip -q "$chrome_dir/chrome.zip" -d "$chrome_dir"
+          "$chrome_dir/chrome-headless-shell-linux64/chrome-headless-shell" --version
+          echo "WISPHELM_CHROME=$chrome_dir/chrome-headless-shell-linux64/chrome-headless-shell" >> "$GITHUB_ENV"
+      - name: Check and build native controller
+        run: |
+          blood pkg fetch
+          blood check
+          blood test
+          blood lint
+          blood build -o phantom-blood
+      - name: Verify mock contract and real owned Chromium (sandbox enabled)
+        run: python3 verify.py ./phantom-blood --chrome "$WISPHELM_CHROME"
