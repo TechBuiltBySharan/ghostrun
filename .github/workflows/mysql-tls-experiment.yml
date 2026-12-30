@@ -1,0 +1,97 @@
+name: MySQL verified TLS staging fixture
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tls-fixture:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22.x, 24.x]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --engine-strict
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - run: npm run build
+      - name: Provision disposable MySQL 8.4 TLS and no-TLS fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          CERTDIR="$(mktemp -d "$RUNNER_TEMP/mysql-certs.XXXXXX")"
+          mkdir "$CERTDIR/server"
+          chmod 755 "$CERTDIR/server"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=GhostRun synthetic fixture CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$CERTDIR/ca-key.pem" -out "$CERTDIR/server/ca.pem"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Untrusted synthetic fixture CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$CERTDIR/wrong-ca-key.pem" -out "$CERTDIR/wrong-ca.pem"
+          openssl req -newkey rsa:2048 -nodes -subj '/CN=mysql-staging.fixture.test' \
+            -keyout "$CERTDIR/server/server-key.pem" -out "$CERTDIR/server.csr"
+          printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:mysql-staging.fixture.test\n' > "$CERTDIR/server.ext"
+          openssl x509 -req -in "$CERTDIR/server.csr" -CA "$CERTDIR/server/ca.pem" -CAkey "$CERTDIR/ca-key.pem" \
+            -CAcreateserial -days 2 -extfile "$CERTDIR/server.ext" -out "$CERTDIR/server/server-cert.pem"
+          # Public CA/cert may be read by the disposable server; private key only by its MySQL user.
+          uid="$(docker run --rm --entrypoint id mysql:8.4 -u mysql)"
+          sudo chown "$uid" "$CERTDIR/server/server-key.pem"
+          sudo chmod 600 "$CERTDIR/server/server-key.pem"
+          chmod 644 "$CERTDIR/server/ca.pem" "$CERTDIR/server/server-cert.pem"
+          tls_id="$(docker run -d --name ghostrun-mysql-verified-tls -p 127.0.0.1::3306 \
+            -v "$CERTDIR/server:/fixture:ro" -e MYSQL_ROOT_PASSWORD=fixture-root-only -e MYSQL_DATABASE=ghostrun_fixture \
+            mysql:8.4 --ssl-ca=/fixture/ca.pem --ssl-cert=/fixture/server-cert.pem --ssl-key=/fixture/server-key.pem --require-secure-transport=ON)"
+          plain_id="$(docker run -d --name ghostrun-mysql-no-tls -p 127.0.0.1::3306 \
+            -e MYSQL_ROOT_PASSWORD=fixture-root-only -e MYSQL_DATABASE=ghostrun_fixture mysql:8.4 --tls-version=)"
+          for id in "$tls_id" "$plain_id"; do
+            ready=0
+            for i in $(seq 1 60); do
+              if docker exec "$id" mysql --protocol=socket -uroot -pfixture-root-only -Nse 'SELECT 1 FROM information_schema.schemata WHERE schema_name="ghostrun_fixture"' 2>/dev/null | grep -qx 1; then
+                # Final server accepts TCP, unlike the temporary initialization process.
+                if docker exec "$id" mysqladmin --protocol=tcp -h127.0.0.1 --silent ping 2>/dev/null; then ready=1; break; fi
+              fi
+              sleep 2
+            done
+            if [ "$ready" -ne 1 ]; then docker logs "$id"; exit 1; fi
+          done
+          docker exec -i "$tls_id" mysql -uroot -pfixture-root-only ghostrun_fixture <<'SQL'
+          SELECT VERSION();
+          CREATE TABLE contacts (id VARCHAR(40) PRIMARY KEY, tenant_id VARCHAR(40) NOT NULL);
+          INSERT INTO contacts VALUES ('mine','alpha'),('other','beta');
+          CREATE USER 'ghostrun_reader'@'%' IDENTIFIED BY 'fixture-reader-only' REQUIRE SSL;
+          GRANT SELECT ON ghostrun_fixture.contacts TO 'ghostrun_reader'@'%';
+          SQL
+          docker exec -i "$plain_id" mysql -uroot -pfixture-root-only ghostrun_fixture <<'SQL'
+          SELECT VERSION();
+          CREATE TABLE contacts (id VARCHAR(40) PRIMARY KEY, tenant_id VARCHAR(40) NOT NULL);
+          INSERT INTO contacts VALUES ('mine','alpha'),('other','beta');
+          CREATE USER 'ghostrun_reader'@'%' IDENTIFIED BY 'fixture-reader-only';
+          GRANT SELECT ON ghostrun_fixture.contacts TO 'ghostrun_reader'@'%';
+          SQL
+          printf '127.0.0.1 mysql-staging.fixture.test wrong-staging.fixture.test mysql-plaintext.fixture.test\n' | sudo tee -a /etc/hosts > /dev/null
+          tls_port="$(docker port "$tls_id" 3306/tcp | awk -F: '{print $NF}')"
+          plain_port="$(docker port "$plain_id" 3306/tcp | awk -F: '{print $NF}')"
+          {
+            echo "GHOSTRUN_TLS_MYSQL_URL=mysql://ghostrun_reader:fixture-reader-only@mysql-staging.fixture.test:$tls_port/ghostrun_fixture"
+            echo "GHOSTRUN_TLS_WRONG_HOST_URL=mysql://ghostrun_reader:fixture-reader-only@wrong-staging.fixture.test:$tls_port/ghostrun_fixture"
+            echo "GHOSTRUN_TLS_PLAINTEXT_URL=mysql://ghostrun_reader:fixture-reader-only@mysql-plaintext.fixture.test:$plain_port/ghostrun_fixture"
+            echo "GHOSTRUN_TLS_MYSQL_CA<<GHOSTRUN_CA_END"
+            cat "$CERTDIR/server/ca.pem"
+            echo "GHOSTRUN_CA_END"
+            echo "GHOSTRUN_TLS_WRONG_CA<<GHOSTRUN_WRONG_CA_END"
+            cat "$CERTDIR/wrong-ca.pem"
+            echo "GHOSTRUN_WRONG_CA_END"
+          } >> "$GITHUB_ENV"
+      - name: Verify TLS identity and no downgrade with actual MySQL
+        run: npx vitest run tests/unit/mysql-tls.test.ts tests/unit/mysql-readonly.test.ts tests/e2e/mysql-tls.test.ts
+      - run: npm audit --omit=dev

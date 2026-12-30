@@ -3826,14 +3826,14 @@ async function executeAction(page: import('playwright').Page | null, action: str
 
     case 'db:query': {
       if (!ctx) throw new Error('db:query requires execution context');
-      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const { engine, connectionSecret, mysqlTls } = resolveDbService(ctx.profileServices, node.databaseEngine);
       const sql = engine === 'mysql'
         ? (typeof node.sql === 'string' ? node.sql : '')
         : resolveVarsDeep((node.value as string) || (node.sql as string) || '', ctx) as string;
       if (!sql) throw new Error(engine === 'mysql' ? 'MySQL fixture db:query requires raw sql and bound params' : 'db:query requires value or sql field');
       const paramsRaw = (node.params as unknown[]) || [];
       const params = paramsRaw.map(p => resolveVarsDeep(p, ctx));
-      const rows = await runDbQuery(connectionSecret, sql, params, engine);
+      const rows = await runDbQuery(connectionSecret, sql, params, engine, mysqlTls);
       const varName = (node.variable as string) || 'queryResult';
       ctx.variables[varName] = JSON.stringify(rows);
       ctx.variables[`${varName}Count`] = String(rows.length);
@@ -3848,7 +3848,7 @@ async function executeAction(page: import('playwright').Page | null, action: str
 
     case 'db:assert': {
       if (!ctx) throw new Error('db:assert requires execution context');
-      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const { engine, connectionSecret, mysqlTls } = resolveDbService(ctx.profileServices, node.databaseEngine);
       const sql = engine === 'mysql'
         ? (typeof node.sql === 'string' ? node.sql : '')
         : resolveVarsDeep((node.value as string) || (node.sql as string) || '', ctx) as string;
@@ -3857,7 +3857,7 @@ async function executeAction(page: import('playwright').Page | null, action: str
       const assertType = ((node.assertType as string) || (node.assert as string) || 'scalar') as import('./service-bridge').DbAssertType;
       const paramsRaw = (node.params as unknown[]) || [];
       const params = paramsRaw.map(p => resolveVarsDeep(p, ctx));
-      await assertDbQuery(connectionSecret, sql, expected, { assertType, params, engine });
+      await assertDbQuery(connectionSecret, sql, expected, { assertType, params, engine, mysqlTls });
       break;
     }
 

@@ -1,0 +1,14 @@
+{
+  "name": "mysql-staging",
+  "baseUrl": "https://staging.example.invalid",
+  "auth": { "strategy": "none" },
+  "services": {
+    "mysql": {
+      "connectionSecret": "GHOSTRUN_STAGING_MYSQL_URL",
+      "tls": {
+        "mode": "verify-identity",
+        "caSecret": "GHOSTRUN_STAGING_MYSQL_CA"
+      }
+    }
+  }
+}

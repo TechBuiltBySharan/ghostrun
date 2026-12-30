@@ -1802,6 +1802,7 @@ var crypto2 = __toESM(require("crypto"));
 
 // mysql-readonly.ts
 var import_node_crypto2 = require("node:crypto");
+var import_node_net = require("node:net");
 var ACCEPTED_PARENS = /* @__PURE__ */ new Set([
   "SELECT",
   "IN",
@@ -1861,6 +1862,42 @@ function parseMysqlFixtureUrl(value) {
     throw new Error("Expected an explicit loopback MySQL fixture connection URL");
   }
 }
+var VALID_ENV = /^[A-Z][A-Z0-9_]{0,127}$/;
+function validateMysqlTlsConfig(value) {
+  if (value === void 0) return void 0;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid MySQL TLS configuration");
+  const config = value;
+  if (Object.keys(config).length !== 2 || config.mode !== "verify-identity" || typeof config.caSecret !== "string" || !VALID_ENV.test(config.caSecret)) {
+    throw new Error("MySQL TLS requires mode verify-identity and a trusted CA environment reference");
+  }
+  return { mode: "verify-identity", caSecret: config.caSecret };
+}
+function parseMysqlTlsUrl(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== "mysql:" || !url.username || !url.password || !/^\/[A-Za-z0-9_]+$/.test(url.pathname) || url.search || url.hash || (0, import_node_net.isIP)(host) || host.length > 253 || !host.includes(".") || !host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) || !/[a-z]/.test(host.split(".").at(-1) || "")) throw new Error();
+    const port = Number(url.port || 3306);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
+    return { host, port, user: decodeURIComponent(url.username), password: decodeURIComponent(url.password), database: url.pathname.slice(1) };
+  } catch {
+    throw new Error("MySQL TLS requires a credentialed mysql URL with a DNS certificate hostname and no URL options");
+  }
+}
+function parseMysqlTrustedCa(value) {
+  try {
+    if (!value || Buffer.byteLength(value) > 262144) throw new Error();
+    const certificates = value.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g);
+    if (!certificates?.length || value.replace(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g, "").trim()) throw new Error();
+    for (const pem of certificates) {
+      const certificate = new import_node_crypto2.X509Certificate(pem);
+      if (!certificate.ca) throw new Error();
+    }
+    return certificates;
+  } catch {
+    throw new Error("MySQL TLS requires an independently trusted PEM CA certificate bundle");
+  }
+}
 function parseMysqlFixtureServerKey(value) {
   try {
     if (!value || value.length > 8192 || !value.trim().startsWith("-----BEGIN PUBLIC KEY-----")) throw new Error();
@@ -1871,28 +1908,51 @@ function parseMysqlFixtureServerKey(value) {
     throw new Error("A trusted MySQL fixture RSA public key is required");
   }
 }
-async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
-  validateMysqlSelect(sql, params);
-  if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(connectionSecret)) throw new Error("Invalid MySQL fixture secret reference");
+function prepareMysqlConnection(connectionSecret, tlsValue) {
+  const tls = validateMysqlTlsConfig(tlsValue);
+  if (!VALID_ENV.test(connectionSecret)) throw new Error("Invalid MySQL fixture secret reference");
   const value = process.env[connectionSecret];
   if (!value) throw new Error("MySQL fixture connection secret is not set");
-  const config = parseMysqlFixtureUrl(value);
+  const config = tls ? parseMysqlTlsUrl(value) : parseMysqlFixtureUrl(value);
+  const common = {
+    ...config,
+    connectTimeout: 5e3,
+    multipleStatements: false,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    allowPublicKeyRetrieval: false
+  };
+  if (tls) {
+    if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") throw new Error("Refusing globally disabled TLS verification");
+    const ca = parseMysqlTrustedCa(process.env[tls.caSecret]);
+    return { config: { ...common, ssl: {
+      ca,
+      rejectUnauthorized: true,
+      verifyIdentity: true,
+      minVersion: "TLSv1.2",
+      maxVersion: "TLSv1.3"
+    } }, tlsRequired: true };
+  }
   const serverPublicKey = parseMysqlFixtureServerKey(process.env[connectionSecret + "_SERVER_PUBLIC_KEY"]);
+  return { config: { ...common, serverPublicKey }, tlsRequired: false };
+}
+async function runMysqlReadOnlyQuery(connectionSecret, sql, params, tls) {
+  validateMysqlSelect(sql, params);
+  const prepared = prepareMysqlConnection(connectionSecret, tls);
   let phase = "driver";
   try {
     const { createConnection } = await import("mysql2/promise");
     phase = "connect";
-    const connection = await createConnection({
-      ...config,
-      connectTimeout: 5e3,
-      multipleStatements: false,
-      supportBigNumbers: true,
-      bigNumberStrings: true,
-      serverPublicKey,
-      allowPublicKeyRetrieval: false
-    });
+    const connection = await createConnection(prepared.config);
     const deadline = setTimeout(() => connection.destroy(), 5e3);
     try {
+      if (prepared.tlsRequired) {
+        phase = "tls-session";
+        const [status] = await connection.query("SHOW SESSION STATUS WHERE Variable_name IN ('Ssl_cipher', 'Ssl_version')");
+        if (!Array.isArray(status)) throw new Error();
+        const values = new Map(status.map((row) => [row.Variable_name, row.Value]));
+        if (!values.get("Ssl_cipher") || !["TLSv1.2", "TLSv1.3"].includes(values.get("Ssl_version") || "")) throw new Error();
+      }
       phase = "configure";
       await connection.query("SET SESSION sql_select_limit = 1000");
       phase = "transaction";
@@ -1925,7 +1985,10 @@ async function runMysqlReadOnlyQuery(connectionSecret, sql, params) {
       "PROTOCOL_CONNECTION_LOST",
       "ER_NO_SUCH_TABLE",
       "ER_BAD_FIELD_ERROR",
-      "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED"
+      "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED",
+      "HANDSHAKE_NO_SSL_SUPPORT",
+      "HANDSHAKE_SSL_ERROR",
+      "ER_SECURE_TRANSPORT_REQUIRED"
     ]);
     const suffix = typeof code === "string" && known.has(code) ? ": " + code : "";
     throw new Error("MySQL fixture read-only query failed (" + phase + suffix + ")");
@@ -1941,7 +2004,8 @@ function resolveDbService(services, requested) {
   const engine = requested ?? (services?.mysql?.connectionSecret ? "mysql" : "postgres");
   const connectionSecret = services?.[engine]?.connectionSecret;
   if (!connectionSecret) throw new Error("Missing profile.services." + engine + ".connectionSecret");
-  return { engine, connectionSecret };
+  const mysqlTls = engine === "mysql" ? validateMysqlTlsConfig(services?.mysql?.tls) : void 0;
+  return mysqlTls ? { engine, connectionSecret, mysqlTls } : { engine, connectionSecret };
 }
 var hookServer = null;
 function isEmailBridgeEnabled(services) {
@@ -2139,8 +2203,12 @@ async function runServicesDoctor(services) {
     });
   }
   if (services?.mysql?.connectionSecret) {
-    const present = !!process.env[services.mysql.connectionSecret];
-    results.push({ name: "MySQL fixture", ok: present, detail: present ? "Connection secret env var set" : "Connection secret env var missing" });
+    try {
+      const prepared = prepareMysqlConnection(services.mysql.connectionSecret, services.mysql.tls);
+      results.push({ name: "MySQL", ok: true, detail: prepared.tlsRequired ? "Verified TLS configuration present (not a live connection check)" : "Local fixture configuration present (not a live connection check)" });
+    } catch {
+      results.push({ name: "MySQL", ok: false, detail: "Missing or invalid MySQL connection/authentication configuration" });
+    }
   }
   return results;
 }
@@ -2182,8 +2250,8 @@ async function withPgClient(connectionSecret, fn) {
     await client.end();
   }
 }
-async function runDbQuery(connectionSecret, sql, params = [], engine = "postgres") {
-  if (engine === "mysql") return runMysqlReadOnlyQuery(connectionSecret, sql, params);
+async function runDbQuery(connectionSecret, sql, params = [], engine = "postgres", mysqlTls) {
+  if (engine === "mysql") return runMysqlReadOnlyQuery(connectionSecret, sql, params, mysqlTls);
   if (engine !== "postgres") throw new Error("Invalid databaseEngine");
   return withPgClient(connectionSecret, async (query) => {
     const result = await query(sql, params);
@@ -2192,7 +2260,7 @@ async function runDbQuery(connectionSecret, sql, params = [], engine = "postgres
 }
 async function assertDbQuery(connectionSecret, sql, expected, opts = {}) {
   const assertType = opts.assertType || "scalar";
-  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine);
+  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine, opts.mysqlTls);
   if (opts.engine === "mysql") {
     const matches = assertType === "empty" ? rows.length === 0 : assertType === "count" ? /^\d+$/.test(expected) && rows.length === Number(expected) : assertType === "contains" ? JSON.stringify(rows).includes(expected) : assertType === "scalar" ? rows.length > 0 && String(Object.values(rows[0])[0] ?? "") === expected : false;
     if (!matches) throw new Error("MySQL fixture database assertion failed");
@@ -5413,12 +5481,12 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
     }
     case "db:query": {
       if (!ctx) throw new Error("db:query requires execution context");
-      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const { engine, connectionSecret, mysqlTls } = resolveDbService(ctx.profileServices, node.databaseEngine);
       const sql = engine === "mysql" ? typeof node.sql === "string" ? node.sql : "" : resolveVarsDeep(node.value || node.sql || "", ctx);
       if (!sql) throw new Error(engine === "mysql" ? "MySQL fixture db:query requires raw sql and bound params" : "db:query requires value or sql field");
       const paramsRaw = node.params || [];
       const params = paramsRaw.map((p2) => resolveVarsDeep(p2, ctx));
-      const rows = await runDbQuery(connectionSecret, sql, params, engine);
+      const rows = await runDbQuery(connectionSecret, sql, params, engine, mysqlTls);
       const varName = node.variable || "queryResult";
       ctx.variables[varName] = JSON.stringify(rows);
       ctx.variables[`${varName}Count`] = String(rows.length);
@@ -5432,14 +5500,14 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
     }
     case "db:assert": {
       if (!ctx) throw new Error("db:assert requires execution context");
-      const { engine, connectionSecret } = resolveDbService(ctx.profileServices, node.databaseEngine);
+      const { engine, connectionSecret, mysqlTls } = resolveDbService(ctx.profileServices, node.databaseEngine);
       const sql = engine === "mysql" ? typeof node.sql === "string" ? node.sql : "" : resolveVarsDeep(node.value || node.sql || "", ctx);
       if (!sql) throw new Error(engine === "mysql" ? "MySQL fixture db:assert requires raw sql and bound params" : "db:assert requires value or sql field");
       const expected = resolveVarsDeep(node.expected || "", ctx);
       const assertType = node.assertType || node.assert || "scalar";
       const paramsRaw = node.params || [];
       const params = paramsRaw.map((p2) => resolveVarsDeep(p2, ctx));
-      await assertDbQuery(connectionSecret, sql, expected, { assertType, params, engine });
+      await assertDbQuery(connectionSecret, sql, expected, { assertType, params, engine, mysqlTls });
       break;
     }
     case "services:seed": {

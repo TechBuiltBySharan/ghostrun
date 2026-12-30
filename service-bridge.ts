@@ -7,7 +7,7 @@ import * as path from 'path';
 import * as http from 'http';
 import * as crypto from 'crypto';
 import { getProjectPaths } from './project-scope';
-import { runMysqlReadOnlyQuery } from './mysql-readonly';
+import { runMysqlReadOnlyQuery, validateMysqlTlsConfig, prepareMysqlConnection, type MysqlTlsConfig } from './mysql-readonly';
 
 export interface EmailServiceConfig {
   /** Omit or set `none` to skip Mailpit — use profile auth + secrets instead */
@@ -25,7 +25,7 @@ export interface WebhookServiceConfig {
 export interface ProfileServices {
   email?: EmailServiceConfig;
   webhook?: WebhookServiceConfig;
-  mysql?: { connectionSecret?: string };
+  mysql?: { connectionSecret?: string; tls?: MysqlTlsConfig };
   postgres?: {
     connectionSecret?: string;
     readOnly?: boolean;
@@ -34,7 +34,7 @@ export interface ProfileServices {
 }
 
 export type DbEngine = 'postgres' | 'mysql';
-export function resolveDbService(services: ProfileServices | undefined, requested: unknown): { engine: DbEngine; connectionSecret: string } {
+export function resolveDbService(services: ProfileServices | undefined, requested: unknown): { engine: DbEngine; connectionSecret: string; mysqlTls?: MysqlTlsConfig } {
   if (requested !== undefined && requested !== 'postgres' && requested !== 'mysql') throw new Error('Invalid databaseEngine');
   if (requested === undefined && services?.postgres?.connectionSecret && services?.mysql?.connectionSecret) {
     throw new Error('Choose databaseEngine when both MySQL and PostgreSQL are configured');
@@ -42,7 +42,8 @@ export function resolveDbService(services: ProfileServices | undefined, requeste
   const engine = requested ?? (services?.mysql?.connectionSecret ? 'mysql' : 'postgres');
   const connectionSecret = services?.[engine]?.connectionSecret;
   if (!connectionSecret) throw new Error('Missing profile.services.' + engine + '.connectionSecret');
-  return { engine, connectionSecret };
+  const mysqlTls = engine === 'mysql' ? validateMysqlTlsConfig(services?.mysql?.tls) : undefined;
+  return mysqlTls ? { engine, connectionSecret, mysqlTls } : { engine, connectionSecret };
 }
 
 export interface MailpitMessage {
@@ -303,8 +304,12 @@ export async function runServicesDoctor(services?: ProfileServices): Promise<Ser
     });
   }
   if (services?.mysql?.connectionSecret) {
-    const present = !!process.env[services.mysql.connectionSecret];
-    results.push({ name: 'MySQL fixture', ok: present, detail: present ? 'Connection secret env var set' : 'Connection secret env var missing' });
+    try {
+      const prepared = prepareMysqlConnection(services.mysql.connectionSecret, services.mysql.tls);
+      results.push({ name: 'MySQL', ok: true, detail: prepared.tlsRequired ? 'Verified TLS configuration present (not a live connection check)' : 'Local fixture configuration present (not a live connection check)' });
+    } catch {
+      results.push({ name: 'MySQL', ok: false, detail: 'Missing or invalid MySQL connection/authentication configuration' });
+    }
   }
   return results;
 }
@@ -367,8 +372,9 @@ export async function runDbQuery(
   sql: string,
   params: unknown[] = [],
   engine: DbEngine = 'postgres',
+  mysqlTls?: MysqlTlsConfig,
 ): Promise<Record<string, unknown>[]> {
-  if (engine === 'mysql') return runMysqlReadOnlyQuery(connectionSecret, sql, params);
+  if (engine === 'mysql') return runMysqlReadOnlyQuery(connectionSecret, sql, params, mysqlTls);
   if (engine !== 'postgres') throw new Error('Invalid databaseEngine');
   return withPgClient(connectionSecret, async query => {
     const result = await query(sql, params);
@@ -382,10 +388,10 @@ export async function assertDbQuery(
   connectionSecret: string,
   sql: string,
   expected: string,
-  opts: { assertType?: DbAssertType; params?: unknown[]; engine?: DbEngine } = {},
+  opts: { assertType?: DbAssertType; params?: unknown[]; engine?: DbEngine; mysqlTls?: MysqlTlsConfig } = {},
 ): Promise<void> {
   const assertType = opts.assertType || 'scalar';
-  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine);
+  const rows = await runDbQuery(connectionSecret, sql, opts.params || [], opts.engine, opts.mysqlTls);
   if (opts.engine === 'mysql') {
     const matches = assertType === 'empty' ? rows.length === 0 :
       assertType === 'count' ? /^\d+$/.test(expected) && rows.length === Number(expected) :

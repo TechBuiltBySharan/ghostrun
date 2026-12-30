@@ -40,7 +40,7 @@ npx --no-install ghostrun audit
 
 For a global CLI (used in the examples below), run `npm install -g ghostrun-cli@2.0.0-alpha.19`. For project-local installations, prefix the examples with `npx --no-install`. The moving prerelease tag is `npm install -g ghostrun-cli@next`; pin an exact version for CI or shared use. Plain `npm install -g ghostrun-cli` installs stable 1.3.0, which does not support the 2.0 suite commands in this README. This is an alpha pilot, not a promotion of the stable tag. Alpha.19 bundles native SQLite artifacts; installation still depends on platform compatibility and keytar requirements. For browser flows, install the browser matching the locked Playwright dependency.
 
-Use staging or local trusted data only during the pilot. Alpha.19 includes the [local dashboard hardening](docs/security.md). Keep it on loopback; do not expose it to other users or networks. The older alpha.18 dashboard lacks these protections. Experimental [MySQL checks](docs/mysql-fixture-experiment.md) are local synthetic fixtures only.
+Use staging or local trusted data only during the pilot. Alpha.19 includes the [local dashboard hardening](docs/security.md). Keep it on loopback; do not expose it to other users or networks. The older alpha.18 dashboard lacks these protections. The published alpha.19 [MySQL checks](docs/mysql-fixture-experiment.md) are local synthetic fixtures only. A separate [staging TLS candidate](docs/mysql-staging-tls.md) is experimental and not yet published.
 
 ## Quick Start
 

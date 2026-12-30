@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+- Experimental remote MySQL staging checks with explicit TLS identity mode, independently trusted CA, TLS 1.2/1.3 verification and no plaintext fallback. Existing alpha.19 local fixture behavior remains unchanged.
+
 ## [2.0.0-alpha.19] — 2026-12-30
 
 ### Changed

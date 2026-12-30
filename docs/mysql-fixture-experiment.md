@@ -1,6 +1,6 @@
 # MySQL read-only fixture experiment
 
-Alpha.19 includes experimental MySQL dialect support for GhostRun's existing database steps. It is not ready for authenticated remote application databases. Only literal loopback addresses (`127.0.0.1` or `[::1]`) are accepted in this first stage. The DB user **must** be independently provisioned with SELECT-only grants to the intended test fixture or tenant-scoped views. Do not use a privileged account or existing production data. The conservative SELECT grammar is not an access-control firewall; database authorization is still required.
+Alpha.19 includes experimental MySQL dialect support for GhostRun's existing database steps. It is not ready for authenticated remote application databases. The published alpha.19 accepts only literal loopback addresses (`127.0.0.1` or `[::1]`) are accepted in this first stage. The DB user **must** be independently provisioned with SELECT-only grants to the intended test fixture or tenant-scoped views. Do not use a privileged account or existing production data. The conservative SELECT grammar is not an access-control firewall; database authorization is still required.
 
 In your isolated project profile:
 
@@ -27,4 +27,4 @@ Example step (use raw `sql`, not `value`; bind all values as parameters):
 
 CI provisions isolated MySQL 8.4 and PostgreSQL 17 services, generates two synthetic rows and independent SELECT-only reader accounts, then runs the built CLI with pass, fail, mutation refusal, and subsequent pass checks; Postgres direct driver parity and existing unit tests are included. The SQL validator tests reject unsafe syntax and unsupported functions, invalid URL and missing credentials; driver errors must be redacted. No customer data or live service credentials.
 
-A production-ready MySQL integration needs audited TLS hostname verification for remote hosts, resource limits/least-privilege account setup, a wider SQL subset with negative tests, and project-level secret/artifact policy. This stage is purposely local and fixture-only.
+The separate [experimental staging TLS candidate](mysql-staging-tls.md) adds a strict remote identity gate; it is not included in npm alpha.19. Production readiness still requires independent staging validation and project-specific data/permission controls. This original mode remains purposely local and fixture-only.
