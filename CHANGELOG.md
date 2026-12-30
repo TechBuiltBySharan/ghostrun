@@ -8,7 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-## [2.0.0-alpha.20] — release candidate (unpublished)
+## [2.0.0-alpha.21] — 2026-12-30
+
+- Add trusted `wait:condition` with a bounded timeout for asynchronous page results. Return a Promise from `eval` to await its completion; never use screenshot capture as a synchronization mechanism.
+- Preserve a safe first-difference index when a comparison error contains two distinct email operands, without revealing either address.
+- Add `--no-screenshots` for deterministic screenshot-free browser runs; sensitive flows still suppress visuals automatically.
+- Ambiguous flow names in `run` now exit 2 (configuration error).
+
+## [2.0.0-alpha.20] — 2026-12-30
 
 ### Changed
 

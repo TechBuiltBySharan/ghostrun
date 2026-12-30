@@ -447,6 +447,7 @@ The example below shows supported action types. The `eval` action is disabled un
 | `wait` | `selector` | — | Waits for element to be visible |
 | `wait:text` | `value` | — | Waits for text to appear in page body |
 | `wait:url` | `value` | — | Waits until current URL contains `value` |
+| `wait:condition` | `value` (JavaScript expression) | `timeoutMs` (default 10000, 1–30000) | Waits for a truthy page condition; requires trusted project page-script opt-in |
 | `wait:ms` | `value` (ms) | — | Fixed pause; maximum 30000 ms |
 | `reload` | — | — | Reloads the page |
 | `back` | — | — | Browser back |
@@ -487,7 +488,7 @@ The example below shows supported action types. The `eval` action is disabled un
 | `webhook:assert` | `path` or `variable` | `assertions` or `value`+`expected` | Assert JSON fields on webhook body |
 | `assert:webhook-signature` | `secretSecret` or `secret` | `header`, `algorithm`, `prefix`, `path` | Verify HMAC signature (Razorpay, Meta, etc.) |
 | `services:seed` | — | — | Run SQL fixtures from `profile.services.postgres.fixtures` |
-| `db:query` | `value` or `sql` | `params`, `variable`, `databaseEngine` | Query PostgreSQL; experimental alpha.19 local MySQL fixtures and alpha.20 candidate authorized staging TLS support |
+| `db:query` | `value` or `sql` | `params`, `variable`, `databaseEngine` | Query PostgreSQL; experimental alpha.19 local MySQL fixtures and alpha.20 authorized staging TLS support |
 | `db:assert` | `value` or `sql`, `expected` | `assertType`, `params`, `databaseEngine` | SQL assertion (`scalar`, `count`, `empty`, `contains`) |
 
 ---
@@ -568,7 +569,7 @@ Legacy colon commands (`profile:list`, `flow:schedule`, etc.) are **removed** �
 
 ### Variables in flows
 
-Use `{{VAR_NAME}}` placeholders in `value`, `url`, and other string fields. In the alpha.20 candidate, initial inputs resolve in this order (highest to lowest):
+Use `{{VAR_NAME}}` placeholders in `value`, `url`, and other string fields. In the alpha.20, initial inputs resolve in this order (highest to lowest):
 
 1. `--var KEY=value` flags on the command line
 2. The selected profile's `variables` map
@@ -593,7 +594,16 @@ After, only after reviewing the flow and target: merge this property into the pr
 { "policies": { "allowPageScripts": true } }
 ```
 
-This allows reviewed page scripts, not arbitrary untrusted imports. Prefer built-in assertions/actions for normal tests, and never run against production credentials. With no opt-in, an `eval` action fails the flow (exit 1); `ghostrun audit` warns about enabled page scripts.
+This allows reviewed page scripts, including `wait:condition`, not arbitrary untrusted imports.
+
+For asynchronous exports, install the capture hook, trigger the action, then wait for readiness before comparing the payload. For example, after a Blob capture callback assigns `window.csvPayload`:
+
+```json
+{ "id": "wait-export", "type": "action", "action": "wait:condition", "value": "typeof window.csvPayload === 'string'", "timeoutMs": 5000 }
+```
+
+An `eval` script body can also return a Promise (e.g. `return blob.text().then(text => { window.csvPayload = text; });`); GhostRun waits for that Promise. A callback started without returning its Promise is not awaited automatically. Do not rely on screenshots or fixed pauses. `--no-screenshots` disables step screenshots; privacy suppression always takes precedence. A timeout or comparison mismatch fails the flow (exit 1); masked email comparisons report a zero-based first difference index when two distinct email operands are present. Duplicate names in `run` exit 2 and list the IDs.
+ Prefer built-in assertions/actions for normal tests, and never run against production credentials. With no opt-in, an `eval` action fails the flow (exit 1); `ghostrun audit` warns about enabled page scripts.
 
 ---
 
@@ -642,12 +652,12 @@ Profiles are stored as JSON files under `.ghostrun/profiles/<name>.json`.
 | `services.email` | object | **Optional** — Mailpit config for magic-link flows |
 | `services.webhook` | object | **Optional** — local hook catcher |
 | `services.postgres` | object | **Optional** — SQL fixture connection + files |
-| `services.mysql` | object | **Experimental** — alpha.19 read-only loopback fixtures; alpha.20 candidate allows explicitly authorized remote staging over verified TLS. Read-only queries with bound `?` parameters; no production database support. |
+| `services.mysql` | object | **Experimental** — alpha.19 read-only loopback fixtures; alpha.20 allows explicitly authorized remote staging over verified TLS. Read-only queries with bound `?` parameters; no production database support. |
 | `services.mysql.allowedHosts` | array of strings | Alpha.20 candidate exact intended remote staging certificate DNS names; no wildcard or suffix authorization. Literal IP endpoints are not supported in this initial staging pilot. |
 | `services.mysql.tlsCa` | string (optional) | `amazon-rds` loads the bundled RDS CA profile from `aws-ssl-profiles`; otherwise give a trusted PEM CA file path. Omit for default system CA trust. |
 | `services.mysql.maxExecutionTimeMs` | number (optional) | Read-only query time budget in milliseconds; default `5000`. |
 
-### Remote MySQL staging opt-in (alpha.20 candidate)
+### Remote MySQL staging opt-in (alpha.20)
 
 Use only an isolated authorized staging endpoint and a separate least-privilege reader with SELECT/USAGE grants limited to the intended schema/table/view. Enforce independently the database account's restrictions; GhostRun is not an authorization firewall. Do not grant INSERT, UPDATE, DELETE, CREATE, DROP, FILE or administrator privileges. Production is unsupported.
 
@@ -657,7 +667,7 @@ See `templates/ghostrun-profile-staging-minimal.json` (creds only), `templates/g
 
 ---
 
-## MCP suite compatibility (alpha.20 candidate)
+## MCP suite compatibility (alpha.20)
 
 Use `list_suites` to discover named suites and `run_suite` to run one. Pass `{"suiteName":"smoke","profile":"staging"}` or the equivalent alias `{"suite":"smoke","profile":"staging"}`. The suite runner uses CI/no-AI mode and returns the actual run result, not merely the success of the RPC. `get_status` reports the installed GhostRun package and native SQLite versions; compare them to the CLI/runtime requirements when diagnosing native installation problems.
 
@@ -699,4 +709,4 @@ When `--reporter junit` is passed, GhostRun writes a JUnit-compatible XML file t
 | `1` | One or more flows/steps failed, including unresolved placeholders or page-script policy rejection |
 | `2` | Configuration/usage/runtime prerequisite error (missing required argument, unknown command, invalid flag, explicit profile not found, or Node below 22.14.0) |
 
-These exit-code distinctions describe the unreleased alpha.20 candidate. A missing or empty suite must not pass.
+These exit-code distinctions describe the published alpha.20. A missing or empty suite must not pass.
