@@ -1,6 +1,6 @@
-# GhostRun Blood experiment (0.0.8)
+# GhostRun Blood experiment (0.0.9)
 
-**Research prototype, not a replacement for GhostRun.** The existing CLI, npm package, browser automation, and release workflow stay unchanged. This is an isolated Linux x86-64 native API runner pinned to Blood 0.0.26. The compiler is pre-alpha and its HTTPS/TLS/crypto are unaudited. No production traffic, credentials or HTTPS are supported here.
+**Research prototype, not a replacement for GhostRun.** The existing CLI, npm package, browser automation, and release workflow stay unchanged. This is an isolated Linux native QA runner pinned to Blood 0.0.26 (x86-64 tested; ARM64 CI gate is experimental). The compiler is pre-alpha and its HTTPS/TLS/crypto are unaudited. No production traffic, credentials or HTTPS are supported here.
 
 ## What works
 
@@ -122,7 +122,7 @@ blood check
 blood test
 blood lint
 blood build -o ghostrun_blood
-./ghostrun_blood --version     # 0.0.8
+./ghostrun_blood --version     # 0.0.9
 python3 verify.py ./ghostrun_blood
 python3 verify_project.py ./ghostrun_blood
 ```
@@ -135,9 +135,28 @@ python3 verify.py ./ghostrun_blood --baseline /path/to/node_modules/ghostrun-cli
 
 This tests comparable pass/fail/empty and multi-step fixture outcomes and compares repeated fresh-process elapsed times for tiny HTTP workloads, not equivalent feature sets. Alpha.18 includes its DB, run manifests and wider engine; this prototype does not. Startup savings are not a full-product or language-speed claim. See [v0.0.1 historical benchmark](BENCHMARK.md).
 
+## Fresh local package (0.0.9)
+
+An experimental Linux archive lets a separate consumer run the native executable without a Blood compiler. No installer runs automatically and no external service or release is created. The optional browser adapter still needs its explicitly installed Node 22+ dependency and Chromium.
+
+Build as above. Obtain the official Blood source at commit `5e39bf1df33b6f948a10ad29dc8060682bf0233d` (tag v0.0.26) for the upstream license notices, then from this directory:
+
+```sh
+python3 package_cli.py build ./ghostrun_blood /absolute/path/to/blood-source /trusted/new-output-dir
+# Use exact archive path and SHA-256 returned by the build. For transferred
+# archives, get the expected SHA-256 separately from a trusted producer.
+python3 package_cli.py verify /path/to/archive.tar.gz EXPECTED_SHA256
+python3 package_cli.py install /path/to/archive.tar.gz EXPECTED_SHA256 /trusted/new-install-dir
+/trusted/new-install-dir/ghostrun-blood --version
+```
+
+The output is an explicit allowlist (binary, README/roadmap, examples, optional browser bridge and pinned npm lock, licenses), with a versioned architecture manifest and an external SHA-256. Repackaging the **same compiled binary and inputs** is byte-identical; this does not claim reproducible compiler binaries. The verifier checks the expected archive digest and every member first, rejects special files, duplicate/unknown paths, missing members, architecture and metadata mismatches, and does not perform general archive extraction. Both build and install require a fresh destination under an already existing trusted local directory. An interrupted copy is not a verified install; use another fresh directory. No existing files are replaced. Checksums detect corruption but are not signatures or proof of publisher authenticity. The script is not a sandbox against a hostile local filesystem.
+
+The release-archive test creates a second clean consumer project with only the newly installed binary on PATH (no compiler, Node or source checkout for native API). It runs passing, deliberately failing and empty reports through the real CLI and verifies persisted JSON/JUnit. CI also runs the full native API/project/MCP harness with the installed binary, and uses the installed bridge and lockfile for actual Chromium on Linux x86-64. ARM64 has its own checksum-pinned native/API/MCP CI gate; do not claim browser support on ARM64. Windows and macOS have official compiler archives but no validated product installation here. Host Linux dynamic runtime compatibility outside the tested runners, binary signing, browser provisioning/licensing review and distribution remain release gates.
+
 ## Explicitly not supported yet
 
-Arbitrary graph traversal or branching, profiles/secrets, auth, headers, request bodies, cookies, non-GET methods, arbitrary URLs, HTTPS, template variables/extractors, parallel runs, full browser parity, recording, repairs, MCP, SQLite database persistence (project-native append-only evidence is supported), load testing, screenshots, Windows/macOS validation. Never use experimental output as a real production QA gate. Future work: persistence and richer HTTP semantics with equivalent evidence, audited transport before broadening network support, a Playwright bridge, and cross-platform builds. No npm tag or release is created from this experiment.
+Arbitrary graph traversal or branching, environment profiles/secrets, auth, arbitrary headers/cookies, DELETE, real targets, HTTPS, general templates, parallel cases, full browser parity, recording, repairs, modern/remote MCP, SQLite database persistence (project-native append-only evidence is supported), load testing, Windows/macOS validation. Never use experimental output as a real production QA gate. Future work: safe audited transport, richer browser driver capability, and cross-platform builds. No npm tag or release is created from this experiment.
 
 See [v0.0.2 multi-step benchmark](BENCHMARK-v0.0.2.md) for measured results and limitations.
 

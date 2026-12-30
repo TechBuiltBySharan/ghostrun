@@ -13,22 +13,47 @@ permissions:
 
 jobs:
   native-loopback:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            architecture: x86_64
+            archive: blood-0.0.26-linux-x86_64.tar.gz
+            sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+            browser: true
+          - runner: ubuntu-24.04-arm
+            architecture: aarch64
+            archive: blood-0.0.26-linux-arm64.tar.gz
+            sha256: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+            browser: false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: experiments/ghostrun-blood
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: anomalyco/blood
+          ref: 5e39bf1df33b6f948a10ad29dc8060682bf0233d
+          path: blood-notices-source
+          persist-credentials: false
       - name: Install checksum-pinned experimental toolchain
         shell: bash
+        env:
+          BLOOD_ARCHIVE: ${{ matrix.archive }}
+          BLOOD_SHA256: ${{ matrix.sha256 }}
+          EXPECTED_ARCH: ${{ matrix.architecture }}
         run: |
           set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
           clang --version
           dir="$RUNNER_TEMP/blood-0.0.26"
           mkdir -p "$dir"
-          curl --fail --location --silent --show-error https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz -o "$dir/blood.tar.gz"
-          echo '48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz' | (cd "$dir" && sha256sum -c -)
+          curl --fail --location --silent --show-error "https://github.com/anomalyco/blood/releases/download/v0.0.26/$BLOOD_ARCHIVE" -o "$dir/blood.tar.gz"
+          printf '%s  blood.tar.gz\n' "$BLOOD_SHA256" | (cd "$dir" && sha256sum -c -)
           tar -xzf "$dir/blood.tar.gz" -C "$dir"
           echo "$dir" >> "$GITHUB_PATH"
       - name: Check and build pinned Blood prototype
@@ -42,17 +67,26 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22.x
-      - name: Install pinned browser adapter and Chromium
-        working-directory: experiments/ghostrun-blood/browser
+      - name: Package and install into a fresh test directory
         run: |
-          npm ci
+          python3 verify_package.py ./ghostrun_blood "$GITHUB_WORKSPACE/blood-notices-source" "$RUNNER_TEMP/ghostrun-installed"
+      - name: Install pinned browser adapter from the installed package
+        if: matrix.browser
+        run: |
+          cd "$RUNNER_TEMP/ghostrun-installed/browser"
+          npm ci --ignore-scripts
           npx playwright install --with-deps chromium
       - name: Install pinned official MCP SDK (test only)
         working-directory: experiments/ghostrun-blood/mcp-test
         run: npm ci --ignore-scripts
-      - name: Run isolated native CLI tests
+      - name: Run installed native CLI and MCP tests
         run: |
-          python3 verify.py ./ghostrun_blood
-          python3 verify_project.py ./ghostrun_blood
-          python3 verify_browser.py ./ghostrun_blood
-          python3 verify_mcp.py ./ghostrun_blood mcp-test/client.mjs
+          installed="$RUNNER_TEMP/ghostrun-installed/ghostrun-blood"
+          python3 verify.py "$installed"
+          python3 verify_project.py "$installed"
+          python3 verify_mcp.py "$installed" mcp-test/client.mjs
+      - name: Run installed browser adapter tests with actual Chromium
+        if: matrix.browser
+        run: |
+          installed="$RUNNER_TEMP/ghostrun-installed"
+          python3 verify_browser.py "$installed/ghostrun-blood" --bridge "$installed/browser/bridge.mjs"

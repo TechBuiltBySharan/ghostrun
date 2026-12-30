@@ -12,8 +12,8 @@ import tempfile
 import threading
 import xml.etree.ElementTree as ET
 
-p=argparse.ArgumentParser();p.add_argument('binary',type=Path);p.add_argument('--node',default=shutil.which('node'));p.add_argument('--contract-only',action='store_true');args=p.parse_args()
-binary=args.binary.resolve();node=Path(args.node).resolve();bridge=Path(__file__).resolve().parent/'browser'/'bridge.mjs'
+p=argparse.ArgumentParser();p.add_argument('binary',type=Path);p.add_argument('--node',default=shutil.which('node'));p.add_argument('--bridge',type=Path,default=Path(__file__).resolve().parent/'browser'/'bridge.mjs');p.add_argument('--contract-only',action='store_true');args=p.parse_args()
+binary=args.binary.resolve();node=Path(args.node).resolve();bridge=args.bridge.resolve()
 base=Path(tempfile.mkdtemp(prefix='ghostrun-browser-'));project=base/'project';project.mkdir();store=project/'.ghostrun-blood'
 requests=[];other_requests=[]
 html=b'''<!doctype html><title>QA fixture</title><label>Name <input id="name"></label><button id="submit" onclick="document.getElementById('result').textContent='Welcome '+document.getElementById('name').value">Submit</button><p id="result"></p>'''
@@ -58,14 +58,14 @@ def invoke(*a,code=0,env=None):
 
 def run(flow,code,adapter=bridge,env=None):
     m=invoke('browser:run',project,node,adapter,flow,code=code,env=env)
-    assert m['version']=='0.0.8' and m['suiteName']=='browser' and m['report']['success'] is (code==0)
+    assert m['version']=='0.0.9' and m['suiteName']=='browser' and m['report']['success'] is (code==0)
     assert invoke('show',project,m['runId'])==m
     xml=ET.parse(store/'runs'/m['runId']/'junit.xml').getroot();assert int(xml.attrib['failures'])==int(code!=0)
     return m
 
 def mixed_run(name,code,adapter=bridge,env=None,counts=None):
     m=invoke('suite:run',project,name,node,adapter,code=code,env=env)
-    assert m['version']=='0.0.8' and m['suiteName']==name and m['report']['success'] is (code==0)
+    assert m['version']=='0.0.9' and m['suiteName']==name and m['report']['success'] is (code==0)
     assert invoke('show',project,m['runId'])==m
     xml=ET.parse(store/'runs'/m['runId']/'junit.xml').getroot()
     if counts:

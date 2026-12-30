@@ -2,7 +2,7 @@ namespace ghostrun_blood
 
 // Dedicated project storage; never touches the existing GhostRun .ghostrun directory.
 const PROJECT_MARKER: str = "{\"schemaVersion\":1,\"product\":\"ghostrun-blood\"}\n"
-const VERSION: str = "0.0.8"
+const VERSION: str = "0.0.9"
 
 struct Project { base: str, root: str, runs: str, suites: str }
 enum ProjectError { Invalid { detail: str } }
