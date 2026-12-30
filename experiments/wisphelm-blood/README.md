@@ -142,3 +142,9 @@ The legacy test harness owns its browser and fixture; the new owned-mode test ha
 2. Basic typed actions and same-fixture failure screenshots are verified in 0.0.3; expand actionability, lifecycle races/disappearing elements, CDP sessions/frames, and bounded per-target resource policy. Do not expose raw JS or arbitrary CDP methods.
 3. Seven-step semantic comparison established; version and integrate the portable adapter interface with GhostRun, broaden parity fixtures and retain Playwright default until those pass.
 4. Test cold and warm runs, memory and process cleanup under repeat/concurrent workloads, then Windows/macOS; keep output clear about CDP/Chromium-only coverage. Decide if standalone project versus adapter after the proof; do not claim superiority before equal-work measurements.
+
+
+## Separate context-reuse experiment
+
+See [native browser-process reuse proof](REUSE-PROOF.md) for the isolated additive
+context lifecycle proof. It does not change the existing GhostRun browser driver contract.

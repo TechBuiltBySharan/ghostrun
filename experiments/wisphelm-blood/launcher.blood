@@ -118,7 +118,7 @@ struct OwnedInput { chrome: str, base: str, fixture: str, expected: str }
 struct LaunchInput { chrome: str, base: str }
 struct OwnedBrowser { child: std.sys.IoChild, ws: str, run: str, leaf: str }
 
-fn start_owned(input: LaunchInput) -> OwnedBrowser
+fn start_owned_for(input: LaunchInput, lifetime_ns: u64) -> OwnedBrowser
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client }
     fails { ProbeError } {
     let chrome = input.chrome.clone()
@@ -146,7 +146,7 @@ fn start_owned(input: LaunchInput) -> OwnedBrowser
     for flag in ["--headless", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--user-data-dir=$profile", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--no-first-run", "--no-default-browser-check", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "about:blank"] {
         std.sys.arg(mut cmd, flag)
     }
-    std.sys.timeout(mut cmd, 18_000_000_000)
+    std.sys.timeout(mut cmd, lifetime_ns)
     // All children are test-owned; never detach. Drop browser logs (no ambient outputs).
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(cmd, opts) ?? fail ProbeError.Launch
@@ -168,6 +168,12 @@ fn start_owned(input: LaunchInput) -> OwnedBrowser
     let exited = child.try_wait() ?? fail ProbeError.Launch
     if exited.is_some() { fail ProbeError.Launch }
     OwnedBrowser { child: move child, ws, run, leaf }
+}
+
+fn start_owned(input: LaunchInput) -> OwnedBrowser
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client }
+    fails { ProbeError } {
+    start_owned_for(input,18_000_000_000)?
 }
 
 fn owned_probe(input: OwnedInput) -> bool

@@ -1,0 +1,77 @@
+name: Wisphelm context reuse experiment
+on:
+  push:
+    branches: [experiment/wisphelm-context-reuse]
+    paths:
+      - 'experiments/wisphelm-blood/**'
+      - '.github/workflows/wisphelm-context-reuse.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-cdp:
+    # Ubuntu 23.10+ may deny Chromium's user namespace sandbox for developer binaries.
+    # Use a compatible supported runner; never disable the browser sandbox.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: experiments/wisphelm-blood
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Clang 19 from the signed LLVM repository on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm-key.asc"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/llvm-key.asc" | awk -F: '$1=="fpr" {print $10; exit}')
+          test "$fingerprint" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+          sudo install -m 0644 "$RUNNER_TEMP/llvm-key.asc" /usr/share/keyrings/wisphelm-llvm.asc
+          echo 'deb [signed-by=/usr/share/keyrings/wisphelm-llvm.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main' | sudo tee /etc/apt/sources.list.d/wisphelm-llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-19 lld-19
+          clang-19 --version
+          echo "BLOOD_CC=/usr/bin/clang-19" >> "$GITHUB_ENV"
+          echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
+      - name: Install checksum-pinned Blood and Chrome for Testing
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang --version
+          blood_dir="$RUNNER_TEMP/blood-0.0.26"
+          chrome_dir="$RUNNER_TEMP/chrome-for-testing-159"
+          mkdir -p "$blood_dir" "$chrome_dir"
+          curl --fail --location --silent --show-error https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz -o "$blood_dir/blood.tar.gz"
+          echo '48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz' | (cd "$blood_dir" && sha256sum -c -)
+          tar -xzf "$blood_dir/blood.tar.gz" -C "$blood_dir"
+          echo "$blood_dir" >> "$GITHUB_PATH"
+          curl --fail --location --silent --show-error https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip -o "$chrome_dir/chrome.zip"
+          echo '698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802  chrome.zip' | (cd "$chrome_dir" && sha256sum -c -)
+          unzip -q "$chrome_dir/chrome.zip" -d "$chrome_dir"
+          "$chrome_dir/chrome-headless-shell-linux64/chrome-headless-shell" --version
+          echo "WISPHELM_CHROME=$chrome_dir/chrome-headless-shell-linux64/chrome-headless-shell" >> "$GITHUB_ENV"
+      - name: Check and build native controller
+        run: |
+          blood pkg fetch
+          blood check
+          blood test
+          blood lint
+          blood build -o phantom-blood
+      - name: Verify mock contract and real owned Chromium (sandbox enabled)
+        run: python3 verify.py ./phantom-blood --chrome "$WISPHELM_CHROME"
+      - name: Verify native-owned Chromium launch, discovery, and process cleanup
+        run: python3 verify_owned.py ./phantom-blood --chrome "$WISPHELM_CHROME"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+      - name: Install only the lockfile-pinned reference Playwright test dependency
+        working-directory: experiments/wisphelm-blood/reference
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify shared native and Playwright seven-step fixture parity with sandbox enabled
+        run: python3 verify_flow.py ./phantom-blood --chrome "$WISPHELM_CHROME" --reference-node "$(command -v node)"
+      - name: Verify 24-step registration, deliberate failures, repeats and 4-way isolation
+        run: python3 verify_complex.py ./phantom-blood --chrome "$WISPHELM_CHROME" --reference-node "$(command -v node)" --parallel 4
+      - name: Verify reusable and fresh browser contexts, state isolation, fail-closed cleanup
+        run: python3 verify_reuse.py ./phantom-blood --chrome "$WISPHELM_CHROME"

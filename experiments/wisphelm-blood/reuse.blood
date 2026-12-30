@@ -1,0 +1,216 @@
+namespace phantom_blood
+
+// Disposable native-only browser reuse proof, not a public CLI or production
+// driver. The input is an exclusive local plans.json inside the private root;
+// each element is a JSON string of the already validated typed browser plan.
+
+@derive(std.Json)
+struct ReuseCase {
+    index: u64,
+    contextId: str,
+    targetId: str,
+    disposed: bool,
+    result: BrowserFlowResult,
+}
+
+@derive(std.Json)
+struct ReuseReport {
+    passed: bool,
+    stage: str,
+    durationMs: u64,
+    root: str,
+    cases: Vec<ReuseCase>,
+}
+
+fn read_reuse_plans(base: str) -> Vec<BrowserPlan>
+    needs { std.sys.Fs } fails { ProbeError } {
+    let file = std.path.join(base,"plans.json")
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file,524288) ?? fail ProbeError.Invalid
+    let value = std.json.Value.parse(data.to_str() ?? fail ProbeError.Invalid) ?? fail ProbeError.Invalid
+    if !value.is_array() || value.len() == 0 || value.len() > 100 { fail ProbeError.Invalid }
+    let plans: Vec<BrowserPlan> = []
+    let origin: str = ""
+    let names: Vec<str> = []
+    for i in 0u64..value.len() {
+        let p = parse_browser_plan((value.at(i) ?? fail ProbeError.Invalid).as_str() ?? fail ProbeError.Invalid)?
+        if names.contains(p.name) || (!origin.is_empty() && p.origin != origin) { fail ProbeError.Invalid }
+        origin = p.origin.clone()
+        names.push(p.name.clone())
+        plans.push(p)
+    }
+    plans
+}
+
+fn cdp_id(value: str) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    for i in 0u64..value.len() {
+        let b = value.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+fn browser_call(mut browser: http.WsConn, id: u64, method: str, params: str) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ProbeError } {
+    request(mut browser,id,method,params,http.read_deadline(std.sys.Clock.now(),3000))?
+}
+
+fn context_ids(mut browser: http.WsConn,id: u64) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ProbeError } {
+    let v = browser_call(mut browser,id,"Target.getBrowserContexts","{}")?
+    let ids = unique(v,"browserContextIds")?
+    if !ids.is_array() || ids.len() > 100 { fail ProbeError.Protocol }
+    ids
+}
+
+fn targets(mut browser: http.WsConn,id: u64) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ProbeError } {
+    let v = browser_call(mut browser,id,"Target.getTargets","{}")?
+    let rows = unique(v,"targetInfos")?
+    if !rows.is_array() || rows.len() > 64 { fail ProbeError.Protocol }
+    rows
+}
+
+fn assert_own_target(rows: std.json.Value, context: str, target: str, present: bool) fails { ProbeError } {
+    let count: u64 = 0
+    for i in 0u64..rows.len() {
+        let row = rows.at(i) ?? fail ProbeError.Protocol
+        let tid = field_string(row,"targetId")?
+        let cid = if has(row,"browserContextId") { field_string(row,"browserContextId")? } else { "" }
+        if cid == context || tid == target {
+            if !present || cid != context || tid != target || field_string(row,"type")? != "page" { fail ProbeError.Protocol }
+            count += 1
+        }
+    }
+    if count != (if present {1u64} else {0u64}) { fail ProbeError.Protocol }
+}
+
+fn page_endpoint(port: u64,target: str) -> str
+    needs { http.Client, std.sys.Clock } fails { ProbeError } {
+    let until = http.read_deadline(std.sys.Clock.now(),2000)
+    loop {
+        let rows = loopback_discovery(port,"/json/list")?
+        if !rows.is_array() || rows.len() > 64 { fail ProbeError.Discovery }
+        let found: str = ""
+        for i in 0u64..rows.len() {
+            let row = rows.at(i) ?? fail ProbeError.Discovery
+            if field_string(row,"id")? == target {
+                let ws = field_string(row,"webSocketDebuggerUrl")?
+                if !found.is_empty() || field_string(row,"type")? != "page" || field_string(row,"url")? != "about:blank" || !allowed_ws(ws) || ws != "ws://127.0.0.1:$port/devtools/page/$target" { fail ProbeError.Discovery }
+                found = ws
+            }
+        }
+        if !found.is_empty() { return found }
+        if std.sys.Clock.now() >= until { fail ProbeError.Discovery }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+fn reuse_cases(mut browser: http.WsConn, port: u64, run: str, plans: Vec<BrowserPlan>, begin: u64) -> Vec<ReuseCase>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client }
+    fails { ProbeError } {
+    // The default blank startup tab is deliberately not used. Incognito
+    // contexts must be empty at startup, and completely disposed between cases.
+    let start_ids = context_ids(mut browser,1)?
+    if start_ids.len() != 0 { fail ProbeError.Protocol }
+    let result: Vec<ReuseCase> = []
+    let seen_ctx: Vec<str> = []
+    let seen_tabs: Vec<str> = []
+    let until = http.read_deadline(begin,300000)
+    for i in 0u64..plans.len() {
+        if std.sys.Clock.now() >= until { fail ProbeError.Transport }
+        let seq = (i+1)*10
+        let ctx_value = browser_call(mut browser,seq+1,"Target.createBrowserContext","{\"disposeOnDetach\":true}")?
+        let ctx = field_string(ctx_value,"browserContextId")?
+        if !cdp_id(ctx) || seen_ctx.contains(ctx) { fail ProbeError.Protocol }
+        seen_ctx.push(ctx.clone())
+        let contexts = context_ids(mut browser,seq+2)?
+        if contexts.len() != 1 || (contexts.at(0) ?? fail ProbeError.Protocol).as_str() != .Some(ctx.clone()) { fail ProbeError.Protocol }
+        let context_json = std.json.encode(ctx)
+        let created = browser_call(mut browser,seq+3,"Target.createTarget","{\"url\":\"about:blank\",\"browserContextId\":$context_json}")?
+        let target = field_string(created,"targetId")?
+        if !cdp_id(target) || seen_tabs.contains(target) { fail ProbeError.Protocol }
+        seen_tabs.push(target.clone())
+        assert_own_target(targets(mut browser,seq+4)?,ctx,target,true)?
+        let ws = page_endpoint(port,target)?
+        let leaf = "case-${i+1}"
+        let dir = std.path.join(run,leaf)
+        std.sys.Fs.create_dir_mode(dir,448) ?? fail ProbeError.Profile
+        if !private_root(dir) { fail ProbeError.Profile }
+        let plan = plans[i]
+        let case_result = try {
+            execute_browser_flow(ws,OwnedPaths{run:dir,leaf},plan)?
+        } catch { e => skipped_result(plan,stage(e),0) }
+        // Any extra tab in this context is a proof failure. Disposing a context
+        // closes all of its targets. No context or target may survive into next case.
+        assert_own_target(targets(mut browser,seq+5)?,ctx,target,true)?
+        let _ = browser_call(mut browser,seq+6,"Target.disposeBrowserContext","{\"browserContextId\":$context_json}")?
+        if context_ids(mut browser,seq+7)?.len() != 0 { fail ProbeError.Protocol }
+        assert_own_target(targets(mut browser,seq+8)?,ctx,target,false)?
+        result.push(ReuseCase {index:i+1,contextId:ctx,targetId:target,disposed:true,result:case_result.clone()})
+        // Only ordinary assertion/action failures may proceed: unexpected
+        // transport/protocol/origin faults terminate this browser process.
+        if !case_result.passed && case_result.error != "browser_assertion_failed" && case_result.error != "browser_action_failed" { fail ProbeError.Protocol }
+    }
+    result
+}
+
+fn owned_reuse(launch: LaunchInput,plans: Vec<BrowserPlan>) -> ReuseReport
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } {
+    let begin = std.sys.Clock.now()
+    let leaf_name: str = ""
+    try {
+        let owned = start_owned_for(launch,320_000_000_000)?
+        let OwnedBrowser {child,ws:_,run,leaf} = move owned
+        leaf_name = leaf.clone()
+        defer child.abort()
+        // Launcher has already verified the exact DevTools identity. Re-read
+        // only our owned profile marker, and check the live browser identity.
+        let marker = std.path.join(run,"profile/DevToolsActivePort")
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(marker,256) ?? fail ProbeError.Discovery
+        let identity = parse_debug_identity(bytes.to_str() ?? fail ProbeError.Discovery)?
+        if !version_identity(loopback_discovery(identity.port,"/json/version")?,identity) { fail ProbeError.Discovery }
+        let ws = "ws://127.0.0.1:${identity.port}${identity.path}"
+        let config = http.WsDialConfig {allow_insecure:true,allow_private_ips:true,connect_timeout_ms:1500,client:http.WsClientConfig{max_frame_bytes:65536,max_message_bytes:65536,max_header_bytes:8192}}
+        let browser = http.WsConn.connect(ws,[],.None,config) ?? fail ProbeError.Connect
+        defer browser.close(http.WsClose.normal(),200)
+        let total = plans.len()
+        let cases = reuse_cases(mut browser,identity.port,run,plans,begin)?
+        let good = cases.len() == total && (for c in cases { if !c.result.passed { break false } } else { true })
+        ReuseReport {passed:good,stage:if good {"passed"} else {"case_failed"},durationMs:elapsed(begin),root:leaf_name.clone(),cases}
+    } catch { e => ReuseReport {passed:false,stage:stage(e),durationMs:elapsed(begin),root:leaf_name.clone(),cases:[]} }
+}
+
+// Fair standalone timing mode: one native parent process for an entire batch in
+// either mode. Fresh creates/disposes the SAME kind of context/target per case
+// and uses identical typed flow function; only browser lifetime differs.
+@derive(std.Json)
+struct FreshReport {
+    passed: bool,
+    stage: str,
+    durationMs: u64,
+    reports: Vec<ReuseReport>,
+}
+fn owned_fresh_proof(launch: LaunchInput,plans: Vec<BrowserPlan>) -> FreshReport
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client } {
+    let begin=std.sys.Clock.now()
+    let until=http.read_deadline(begin,300000)
+    let reports: Vec<ReuseReport>=[]
+    let status: str="passed"
+    for plan in plans {
+        if std.sys.Clock.now() >= until { status="transport_failed_or_timeout";break }
+        let one: Vec<BrowserPlan>=[plan.clone()]
+        let report=owned_reuse(LaunchInput{chrome:launch.chrome.clone(),base:launch.base.clone()},one)
+        let ok=report.passed
+        let stage=report.stage.clone()
+        reports.push(report)
+        if !ok {
+            status=stage.clone()
+            if stage!="case_failed" {break}
+        }
+    }
+    FreshReport {passed:status=="passed",stage:status,durationMs:elapsed(begin),reports}
+}

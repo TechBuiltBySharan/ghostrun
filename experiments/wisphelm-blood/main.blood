@@ -186,6 +186,20 @@ pub fn main() -> u8 {
             std.sys.Stdio.write_out("0.0.4\n") ?? return 2
             return 0
         }
+        if args.len() == 3 && args[0] == "owned-reuse-proof" {
+            if !private_root(args[2]) || !trusted_browser_path(args[1]) { return invalid_cli() }
+            let plans = read_reuse_plans(args[2]) ?? return invalid_cli()
+            let report = owned_reuse(LaunchInput { chrome:args[1].clone(), base:args[2].clone() },plans)
+            std.sys.Stdio.write_out("${std.json.encode(report)}\n") ?? return 2
+            return if report.passed { 0 } else { 1 }
+        }
+        if args.len() == 3 && args[0] == "owned-fresh-proof" {
+            if !private_root(args[2]) || !trusted_browser_path(args[1]) { return invalid_cli() }
+            let plans = read_reuse_plans(args[2]) ?? return invalid_cli()
+            let report = owned_fresh_proof(LaunchInput { chrome:args[1].clone(), base:args[2].clone() },plans)
+            std.sys.Stdio.write_out("${std.json.encode(report)}\n") ?? return 2
+            return if report.passed { 0 } else { 1 }
+        }
         if args.len() == 4 && args[0] == "owned-flow" {
             if !private_root(args[2]) || !trusted_browser_path(args[1]) { return invalid_cli() }
             let plan = parse_browser_plan(args[3]) ?? return invalid_cli()
