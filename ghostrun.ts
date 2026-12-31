@@ -6,6 +6,7 @@
  */
 
 import './runtime-guard';
+import { waitForMailboxOtp } from './mailbox-otp';
 import { chromium } from 'playwright';
 import chalk from 'chalk';
 import * as fs from 'fs';
@@ -15,6 +16,8 @@ import { createHash, randomBytes, randomUUID as uuidv4 } from 'crypto';
 import { dashboardSecurityHeaders, evaluateDashboardRequest } from './dashboard-security';
 import { parseVariableArguments, parseEnvVariables, mergeRunVariables, interpolateVariables, interpolateDeep, VariableRedactor, UnresolvedVariableError, isSensitiveVariable, graphNeedsPrivateEvidence, safeEmailDifference } from './packages/security/src/run-variables';
 import { bounded, stepTimeout, captureDownload, assertCsv } from './browser-data-actions';
+import { assertXlsx } from './xlsx-assert';
+import { requestRedirect, statusRange, safeLocationEvidence } from './http-options';
 import { assertPageScriptAllowed } from './packages/security/src/page-script-policy';
 import { MysqlConfigError, isMysqlLoopbackUrl, prepareMysqlConnection, type MysqlAccessOptions } from './mysql-readonly';
 import { DatabaseManager, AmbiguousFlowError } from './packages/database/src/manager';
@@ -126,6 +129,7 @@ interface GhostrunConfig {
     maxRepairAttemptsPerRun?: number;
     maxSameFailureRepeats?: number;
     visualDiffThresholdPercent?: number;
+    screenshotMaskSelectors?: string[];
   };
   integrations?: {
     github?: {
@@ -209,6 +213,10 @@ interface GhostrunProfile {
     /** Flow variable for OTP code (default testOtp) */
     otpVar?: string;
     storageState?: string;
+    /** Optional deterministic post-login readiness check triggered by the configured submit selector. */
+    readyUrl?: string;
+    readyAfterSelector?: string;
+    readyTimeoutMs?: number;
   };
   metadata?: Record<string, string>;
   services?: ProfileServices;
@@ -883,7 +891,7 @@ interface ResolvedProfileAuth {
   summary: string;
   sessionLoadName?: string;
   browserContextOptions?: {
-    storageState?: string;
+    storageState?: string | Awaited<ReturnType<import('playwright').BrowserContext['storageState']>>;
     httpCredentials?: { username: string; password: string };
     extraHTTPHeaders?: Record<string, string>;
   };
@@ -891,7 +899,7 @@ interface ResolvedProfileAuth {
   injectedVars?: Record<string, string>;
 }
 
-async function resolveProfileAuth(profile: GhostrunProfile, runVars: Record<string, string>, flowId: string, opts?: { ci?: boolean; visible?: boolean; quiet?: boolean; accountId?: string | null }): Promise<ResolvedProfileAuth | null> {
+async function resolveProfileAuth(profile: GhostrunProfile, runVars: Record<string, string>, flowId: string, opts?: { ci?: boolean; visible?: boolean; quiet?: boolean; accountId?: string | null; skipBootstrap?: boolean }): Promise<ResolvedProfileAuth | null> {
   const accountId = opts?.accountId ?? null;
   const auth = getEffectiveAuthForAccount(profile, accountId);
   const strategy = auth?.strategy || profile.auth?.strategy || 'none';
@@ -984,22 +992,28 @@ async function resolveProfileAuth(profile: GhostrunProfile, runVars: Record<stri
       if (passKey && !runVars[passKey]) {
         injectedVars[passKey] = password;
       }
-      const sessionLoadName = `profile-auth-${flowId.slice(0, 8)}-${shortHash(`${profile.name}:${accountId || 'default'}:${Date.now()}`)}`;
-      const authRun = await executeFlow(loginFlow, { ...runVars, ...injectedVars }, {
-        visible: opts?.visible,
-        quiet: true,
-        ci: opts?.ci,
-        allowAiSummary: false,
-        sessionSave: sessionLoadName,
-        skipProfileAuth: true,
-      });
-      if (!authRun.passed) {
-        throw new Error(`Profile login flow failed${accountId ? ` (${accountId})` : ''}: ${authRun.error || 'authentication run failed'}`);
+      // The configured login flow must itself start unauthenticated. Resolve
+      // aliases to IDs so running it by name or ID behaves identically.
+      const login = db.resolveFlow(loginFlow);
+      if (!login) throw new Error('Profile login flow not found');
+      const directLogin = opts?.skipBootstrap || login.id === flowId;
+      let state: Awaited<ReturnType<import('playwright').BrowserContext['storageState']>> | undefined;
+      if (!directLogin) {
+        const authRun = await executeFlow(login.id, { ...runVars, ...injectedVars }, {
+          visible: opts?.visible,
+          quiet: true,
+          ci: opts?.ci,
+          allowAiSummary: false,
+          skipProfileAuth: true,
+          profileOverride: profile,
+          captureAuthState: value => { state = value; },
+        });
+        if (!authRun.passed || !state) throw new Error('Profile login flow failed');
       }
       return {
         strategy: 'form',
-        summary: accountId ? `form:${loginFlow} (${accountId})` : `form:${loginFlow}`,
-        sessionLoadName,
+        summary: 'form login',
+        browserContextOptions: state ? { storageState: state } : undefined,
         injectedVars,
       };
     }
@@ -1022,22 +1036,28 @@ async function resolveProfileAuth(profile: GhostrunProfile, runVars: Record<stri
         injectedVars.accountPhone = resolvedUsername;
       }
 
-      const sessionLoadName = `profile-auth-${flowId.slice(0, 8)}-${shortHash(`${profile.name}:${accountId || 'default'}:otp:${Date.now()}`)}`;
-      const authRun = await executeFlow(loginFlow, { ...runVars, ...injectedVars }, {
-        visible: opts?.visible,
-        quiet: true,
-        ci: opts?.ci,
-        allowAiSummary: false,
-        sessionSave: sessionLoadName,
-        skipProfileAuth: true,
-      });
-      if (!authRun.passed) {
-        throw new Error(`Profile OTP login flow failed${accountId ? ` (${accountId})` : ''}: ${authRun.error || 'authentication run failed'}`);
+      // The configured login flow must itself start unauthenticated. Resolve
+      // aliases to IDs so running it by name or ID behaves identically.
+      const login = db.resolveFlow(loginFlow);
+      if (!login) throw new Error('Profile login flow not found');
+      const directLogin = opts?.skipBootstrap || login.id === flowId;
+      let state: Awaited<ReturnType<import('playwright').BrowserContext['storageState']>> | undefined;
+      if (!directLogin) {
+        const authRun = await executeFlow(login.id, { ...runVars, ...injectedVars }, {
+          visible: opts?.visible,
+          quiet: true,
+          ci: opts?.ci,
+          allowAiSummary: false,
+          skipProfileAuth: true,
+          profileOverride: profile,
+          captureAuthState: value => { state = value; },
+        });
+        if (!authRun.passed || !state) throw new Error('Profile login flow failed');
       }
       return {
         strategy: 'otp-bypass',
-        summary: accountId ? `otp-bypass:${loginFlow} (${accountId})` : `otp-bypass:${loginFlow}`,
-        sessionLoadName,
+        summary: 'otp-bypass login',
+        browserContextOptions: state ? { storageState: state } : undefined,
         injectedVars,
       };
     }
@@ -1202,7 +1222,7 @@ interface ExecutionContext {
   variables: Record<string, string>;
   redactor?: VariableRedactor;
   lastResponse?: ApiResponse;
-  capturedCsv?: string;
+  capturedCsv?: Buffer;
   environmentName?: string;
   profileAuth?: {
     type: 'basic' | 'bearer';
@@ -1281,7 +1301,7 @@ async function executeHttpRequest(node: Record<string, unknown>, ctx: ExecutionC
   const start = Date.now();
   let response: Response;
   try {
-    response = await fetch(url, { method, headers, body });
+    response = await fetch(url, { method, headers, body, redirect: requestRedirect(node.redirect) });
   } catch (e) {
     db.saveApiResponse({ runId, stepNumber, method, url: safeEvidence(url, ctx), errorMessage: safeEvidence(String(e), ctx) });
     throw new Error(`HTTP request failed: ${e}`);
@@ -1317,7 +1337,7 @@ async function executeHttpRequest(node: Record<string, unknown>, ctx: ExecutionC
       if (isSensitiveVariable(lowerKey)) {
         return [key, '[REDACTED]'];
       }
-      return [key, safeEvidence(value, ctx)];
+      return [key, safeEvidence(lowerKey === 'location' ? safeLocationEvidence(value) : value, ctx)];
     })
   );
 
@@ -1359,7 +1379,7 @@ async function executeApiAssert(node: Record<string, unknown>, ctx: ExecutionCon
       break;
     }
     case 'status:range': {
-      const min = Number(node.min ?? 200), max = Number(node.max ?? 299);
+      const [min,max] = statusRange(expected, node.min, node.max);
       if (lastResp.status < min || lastResp.status > max) {
         throw new Error(`Status ${lastResp.status} outside range [${min}-${max}]`);
       }
@@ -1401,7 +1421,7 @@ async function executeApiAssert(node: Record<string, unknown>, ctx: ExecutionCon
       const headerName = (node.header as string || '').toLowerCase();
       const headerVal = lastResp.headers[headerName];
       if (expected !== undefined && String(headerVal) !== String(expected)) {
-        throw new Error(`Header "${headerName}": expected "${expected}", got "${headerVal}"`);
+        throw new Error(`Header "${headerName}" mismatch (values redacted)`);
       } else if (!headerVal) {
         throw new Error(`Header "${headerName}" not present in response`);
       }
@@ -1537,7 +1557,7 @@ async function runApiStepDirect(
     const t = Date.now();
     let response: Response;
     try {
-      response = await fetch(url, { method, headers, body, signal: controller.signal });
+      response = await fetch(url, { method, headers, body, redirect: requestRedirect(node.redirect), signal: controller.signal });
     } finally { clearTimeout(timer); }
     const responseTimeMs = Date.now() - t;
     let bodyText = '';
@@ -1545,7 +1565,7 @@ async function runApiStepDirect(
     try { bodyText = await response.text(); } catch {}
     try { bodyJson = JSON.parse(bodyText); } catch {}
     ctx.lastResponse = {
-      status: response.status, headers: {} as Record<string, string>,
+      status: response.status, headers: Object.fromEntries(response.headers.entries()),
       body: bodyJson ?? bodyText, bodyText, responseTimeMs, url, method,
     };
     // inline extract
@@ -2857,7 +2877,7 @@ function preflightMysqlProfile(services: ProfileServices | undefined, nodes: Arr
   if (value && !isMysqlLoopbackUrl(value)) prepareMysqlConnection(secret, mysqlAccessForProfile(services));
 }
 
-async function executeFlow(flowId: string, vars?: Record<string, string>, opts?: { sessionLoad?: string; sessionSave?: string; quiet?: boolean; jsonOutput?: boolean; visible?: boolean; ci?: boolean; allowAiSummary?: boolean; skipProfileAuth?: boolean; video?: boolean; trace?: boolean; baseline?: boolean; visualThreshold?: number; onStep?: (idx: number, action: string, selector?: string) => void; onError?: (msg: string) => void }): Promise<{ passed: boolean; runId: string; duration: number; extractedData: Record<string, string>; error?: string; scrapeDiagnostics?: Array<{ scrapeId: string; resultPath: string | null; reason: string | null }> }> {
+async function executeFlow(flowId: string, vars?: Record<string, string>, opts?: { sessionLoad?: string; sessionSave?: string; quiet?: boolean; jsonOutput?: boolean; visible?: boolean; ci?: boolean; allowAiSummary?: boolean; skipProfileAuth?: boolean; profileOverride?: GhostrunProfile | null; authCache?: Map<string, Promise<ResolvedProfileAuth | null>>; captureAuthState?: (state: Awaited<ReturnType<import('playwright').BrowserContext['storageState']>>) => void; video?: boolean; trace?: boolean; baseline?: boolean; visualThreshold?: number; onStep?: (idx: number, action: string, selector?: string) => void; onError?: (msg: string) => void }): Promise<{ passed: boolean; runId: string; duration: number; extractedData: Record<string, string>; error?: string; scrapeDiagnostics?: Array<{ scrapeId: string; resultPath: string | null; reason: string | null }> }> {
   const log = (s: string) => { if (!opts?.jsonOutput && !opts?.quiet) process.stdout.write(s + '\n'); };
 
   vars = vars ?? globalVars;
@@ -2879,7 +2899,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
   let graph: { nodes: Record<string, unknown>[]; edges: object[]; appUrl?: string };
   try { graph = JSON.parse(flow.graph); } catch { return { passed: false, runId: '', duration: 0, extractedData: {}, error: 'Invalid graph' }; }
 
-  if (!Array.isArray(graph.nodes) || !graph.nodes.some(n => n.type === 'action' && typeof n.action === 'string' && n.action.length > 0)) {
+  if (!Array.isArray(graph.nodes) || !graph.nodes.some(n => n.type === 'action' && n.phase !== 'teardown' && typeof n.action === 'string' && n.action.length > 0)) {
     return { passed: false, runId: '', duration: 0, extractedData: {}, error: 'Flow has no executable actions' };
   }
 
@@ -2887,12 +2907,13 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
     console.log(chalk.gray('  Variables: ' + Object.keys(vars).map(k => `${k}=[SET]`).join(', ')));
   }
 
-  const selectedProfile = getSelectedProfile();
+  const selectedProfile = opts?.profileOverride !== undefined ? opts.profileOverride : getSelectedProfile();
   preflightMysqlProfile(selectedProfile?.services, graph.nodes);
   const run = db.createRun(flow.id);
   const screenshotsDir = db.getScreenshotsPath(run.id);
 
-  const actionNodes = graph.nodes.filter(n => n.type === 'action') as Array<Record<string, unknown>>;
+  const nodes = graph.nodes.filter(n => n.type === 'action');
+  const actionNodes = [...nodes.filter(n => n.phase !== 'teardown'), ...nodes.filter(n => n.phase === 'teardown')];
   let stepNum = 1, failed = false;
   let failedStepInfo: { name: string; action: string; selector?: string | null; errorMessage: string } | null = null;
   let failureScrapeContext: string | undefined;
@@ -2959,17 +2980,35 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
   }
 
   try {
-    if (selectedProfile && !opts?.skipProfileAuth) {
-      resolvedProfileAuth = await resolveProfileAuth(selectedProfile, runVars, flow.id, {
+    if (selectedProfile) {
+      const runAuth = () => resolveProfileAuth(selectedProfile, runVars, flow.id, {
         ci: opts?.ci,
         visible: opts?.visible,
         quiet: opts?.quiet,
         accountId: accountKey,
+        skipBootstrap: opts?.skipProfileAuth,
       });
+      const effective = getEffectiveAuthForAccount(selectedProfile, accountKey);
+      const strategy = effective?.strategy || selectedProfile.auth?.strategy;
+      const loginName = effective?.loginFlow || selectedProfile.auth?.loginFlow;
+      const isLogin = !!loginName && db.resolveFlow(loginName)?.id === flow.id;
+      if (opts?.authCache && !isLogin && !opts.skipProfileAuth && (strategy === 'form' || strategy === 'otp-bypass')) {
+        const key = JSON.stringify([selectedProfile.name, accountKey]);
+        if (!opts.authCache.has(key)) opts.authCache.set(key, runAuth());
+        resolvedProfileAuth = await opts.authCache.get(key)!;
+      } else {
+        resolvedProfileAuth = await runAuth();
+      }
       if (resolvedProfileAuth?.injectedVars) Object.assign(runVars, resolvedProfileAuth.injectedVars);
       Object.assign(runVars, vars || {}); // explicit caller values remain highest precedence
       redactor.rememberSensitiveFields(resolvedProfileAuth?.apiAuth);
       redactor.rememberVariables(resolvedProfileAuth?.injectedVars || {});
+      const state = resolvedProfileAuth?.browserContextOptions?.storageState;
+      if (state && typeof state !== 'string') {
+        for (const cookie of state.cookies) redactor.remember(cookie.value);
+        for (const origin of state.origins) for (const item of origin.localStorage) redactor.remember(item.value);
+      }
+
       if (!profileSessionLoadName && resolvedProfileAuth?.sessionLoadName) {
         profileSessionLoadName = resolvedProfileAuth.sessionLoadName;
         cleanupProfileSession = true;
@@ -3016,11 +3055,13 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
   const API_ONLY_ACTIONS = new Set([
     'http:request', 'assert:response', 'assert:status', 'assert:body', 'assert:header', 'assert:time',
     'set:variable', 'extract:json', 'env:switch',
-    'email:wait', 'email:extract-link', 'email:extract-otp', 'webhook:wait', 'webhook:assert',
+    'mailbox:otp', 'email:wait', 'email:extract-link', 'email:extract-otp', 'webhook:wait', 'webhook:assert',
     'assert:webhook-signature', 'services:seed', 'db:query', 'db:assert',
   ]);
   const hasBrowserActions = actionNodes.some(n => !API_ONLY_ACTIONS.has(n.action as string));
-  const privateEvidence = graphNeedsPrivateEvidence(actionNodes, runVars) || graphNeedsPrivateEvidence([{ url: startUrl }], runVars) || !!resolvedProfileAuth || !!profileSessionLoadName;
+  const configuredMasks = projectConfig.policies?.screenshotMaskSelectors;
+  const mailboxPrivateEvidence = actionNodes.some(node => node.action === 'mailbox:otp');
+  const privateEvidence = (configuredMasks !== undefined && (!Array.isArray(configuredMasks) || configuredMasks.length > 0)) || graphNeedsPrivateEvidence(actionNodes, runVars) || graphNeedsPrivateEvidence([{ url: startUrl }], runVars) || !!resolvedProfileAuth || !!profileSessionLoadName;
   const captureScreenshots = !process.argv.includes('--no-screenshots');
   if (hasBrowserActions && privateEvidence) {
     log(chalk.gray('  Visual screenshots privacy-masked; trace/video omitted for secret-bearing runs.'));
@@ -3086,8 +3127,10 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
 
   const pendingEvidence: Promise<void>[] = [];
   for (const node of actionNodes) {
+    const teardown = node.phase === 'teardown';
+    if (failed && !teardown) continue;
     redactor.rememberReferences(node, runVars);
-    const label = redact((node.label as string) || node.action as string || "Step " + stepNum), action = node.action as string;
+    const label = (teardown ? 'Teardown: ' : '') + redact((node.label as string) || node.action as string || "Step " + stepNum), action = node.action as string;
     const barStr = progressBar(stepNum, actionNodes.length);
     log(chalk.cyan(`\n  [${stepNum}/${actionNodes.length}]`) + ` ${barStr} ` + chalk.white(label));
     opts?.onStep?.(stepNum - 1, action, typeof node.selector === 'string' ? redact(node.selector) : undefined);
@@ -3115,6 +3158,23 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
       }
       redactor.rememberSensitiveFields(resolvedNode.auth);
       await executeAction(page, action, resolvedNode, ctx, run.id, stepNum);
+      // An OTP submit can finish its click before its asynchronous auth
+      // request commits cookies. Wait for the explicitly configured authenticated
+      // URL before allowing the next navigation; no screenshot delay or sleeps.
+      const loginAuth = selectedProfile && getEffectiveAuthForAccount(selectedProfile, accountKey);
+      const loginName = loginAuth?.loginFlow || selectedProfile?.auth?.loginFlow;
+      const readiness = selectedProfile?.auth;
+      if (page && action === 'click' && readiness?.readyUrl && readiness.readyAfterSelector &&
+          resolvedNode.selector === resolveVars(readiness.readyAfterSelector, runVars) &&
+          loginName && db.resolveFlow(loginName)?.id === flow.id) {
+        const expected = new URL(resolveVars(readiness.readyUrl, runVars), selectedProfile?.baseUrl || page.url());
+        const timeout = readiness.readyTimeoutMs ?? 15000;
+        if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 120000) throw new Error('Invalid authenticated readiness timeout');
+        try {
+          await page.waitForURL(url => url.origin === expected.origin && url.pathname === expected.pathname && (!expected.search || url.search === expected.search), { timeout, waitUntil: 'domcontentloaded' });
+        } catch { throw new Error('Authenticated state did not become ready before timeout'); }
+      }
+
       // Auto wait-for-nav after clicks — resolves immediately if no navigation occurred
       if (action === 'click' && page) {
         await page.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => {});
@@ -3125,7 +3185,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
       const currentStep = stepNum;
       db.updateStep(step.id, { status: 'passed', duration });
       const saveVisual = async () => {
-      const screenshot = !isApiAction && page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName).catch(() => undefined) : undefined;
+      const screenshot = !isApiAction && page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName || mailboxPrivateEvidence, configuredMasks).catch(() => undefined) : undefined;
       if (screenshot && captureScreenshots) {
         const sp = path.join(screenshotsDir, `step-${currentStep}.png`);
         fs.writeFileSync(sp, screenshot);
@@ -3247,7 +3307,7 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
       }
 
       try {
-        const screenshot = page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName).catch(() => undefined) : undefined;
+        const screenshot = page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName || mailboxPrivateEvidence, configuredMasks).catch(() => undefined) : undefined;
         if (screenshot && captureScreenshots) {
           const sp = path.join(screenshotsDir, `step-${stepNum}-FAILED.png`);
           fs.writeFileSync(sp, screenshot);
@@ -3278,15 +3338,19 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
 
       log(chalk.red(`      ✗ failed (${duration}ms)`));
       log(chalk.red(`        └─ ${errorMessage}`));
-      failedStepInfo = { name: label, action, selector: typeof node.selector === 'string' ? redact(node.selector) : null, errorMessage };
+      failedStepInfo ??= { name: label, action, selector: typeof node.selector === 'string' ? redact(node.selector) : null, errorMessage };
       opts?.onError?.(errorMessage);
       failed = true;
-      break;
     }
     stepNum++;
   }
 
   await Promise.all(pendingEvidence);
+
+  if (!failed && opts?.captureAuthState && browserCtx) {
+    try { opts.captureAuthState(await browserCtx.storageState()); }
+    catch { failed = true; }
+  }
 
   if (opts?.sessionSave && browserCtx) {
     try {
@@ -3389,8 +3453,19 @@ async function executeFlow(flowId: string, vars?: Record<string, string>, opts?:
 // editable fields and opaque media, then mask text matching emails or known
 // runtime secrets. Profile/session auth may expose unknown credentials, so fail
 // closed to a fully masked viewport for only those runs.
-async function captureMaskedScreenshot(page: import('playwright').Page, redactor: VariableRedactor, unknownAuth: boolean): Promise<Buffer> {
+async function captureMaskedScreenshot(page: import('playwright').Page, redactor: VariableRedactor, unknownAuth: boolean, configuredSelectors?: string[]): Promise<Buffer> {
+  if (configuredSelectors !== undefined && (!Array.isArray(configuredSelectors) || configuredSelectors.some(s => typeof s !== 'string' || !s.trim()))) {
+    // Invalid configuration must never produce an unmasked screenshot.
+    throw new Error('Invalid screenshot mask selector configuration');
+  }
   const mask = [page.locator('input,textarea,select,[contenteditable],canvas,svg,img,image,iframe,video,object,embed'), page.getByText(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/)];
+  for (const selector of configuredSelectors ?? []) {
+    // Validate selectors first; Playwright rejects invalid selectors during matching.
+    // Never include selector or page content in diagnostics.
+    const locator = page.locator(selector);
+    await locator.count();
+    mask.push(locator);
+  }
   for (const secret of redactor.screenshotSecrets()) {
     if (secret) mask.push(page.getByText(secret,{exact:false}));
   }
@@ -3635,6 +3710,10 @@ async function executeAction(page: import('playwright').Page | null, action: str
       assertCsv(ctx?.capturedCsv, node.headers, node.rows);
       break;
 
+    case 'assert:xlsx':
+      await assertXlsx(ctx?.capturedCsv, node.sheet, node.headers, node.rows);
+      break;
+
     case 'iframe:enter': {
       // Switch context into an iframe — selector = iframe selector
       // We store the iframe handle in node.__iframe for exit
@@ -3648,47 +3727,24 @@ async function executeAction(page: import('playwright').Page | null, action: str
       break;
 
     case 'assert:visible': {
-      // Smart wait: retry up to 3 times for SPAs where elements load dynamically
-      const maxRetries = 2;
-      const retryTimeout = 8000; // 8 seconds per attempt
-      let lastError = '';
-      
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        try {
-          // Wait for element to be attached and visible
-          await p.locator(node.selector as string).first().waitFor({ state: 'visible', timeout: retryTimeout });
-          const isVisible = await p.locator(node.selector as string).first().isVisible({ timeout: 5000 });
-          if (isVisible) break;
-        } catch (e) {
-          lastError = e instanceof Error ? e.message : String(e);
-          if (attempt < maxRetries) await p.waitForTimeout(1000); // Wait before retry
-        }
+      const timeout = stepTimeout(node.timeoutMs, action);
+      // A single Playwright wait observes visibility at any point in the
+      // deadline. A second isVisible check could miss a transient message.
+      try {
+        await p.locator(node.selector as string).first().waitFor({ state: 'visible', timeout });
+      } catch {
+        throw new Error(`assert:visible failed — element not visible within ${timeout}ms`);
       }
-      
-      const isVisible = await p.locator(node.selector as string).first().isVisible({ timeout: 5000 }).catch(() => false);
-      if (!isVisible) throw new Error(`assert:visible failed — "${node.selector}" is not visible (tried ${maxRetries + 1}x with smart wait)`);
       break;
     }
 
     case 'assert:hidden': {
-      // Smart wait for hidden state
-      const maxRetries = 2;
-      const retryTimeout = 4000;
-      let lastError = '';
-      
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        try {
-          await p.locator(node.selector as string).first().waitFor({ state: 'hidden', timeout: retryTimeout });
-          const isHidden = await p.locator(node.selector as string).first().isHidden({ timeout: 5000 });
-          if (isHidden) break;
-        } catch (e) {
-          lastError = e instanceof Error ? e.message : String(e);
-          if (attempt < maxRetries) await p.waitForTimeout(500);
-        }
+      const timeout = stepTimeout(node.timeoutMs, action);
+      try {
+        await p.locator(node.selector as string).first().waitFor({ state: 'hidden', timeout });
+      } catch {
+        throw new Error(`assert:hidden failed — element not hidden within ${timeout}ms`);
       }
-      
-      const isHidden = await p.locator(node.selector as string).first().isHidden({ timeout: 5000 }).catch(() => true);
-      if (!isHidden) throw new Error(`assert:hidden failed — "${node.selector}" is visible but expected hidden`);
       break;
     }
 
@@ -3807,6 +3863,18 @@ async function executeAction(page: import('playwright').Page | null, action: str
           ctx.variables['baseUrl'] = env.baseUrl;
         }
       }
+      break;
+    }
+
+    case 'mailbox:otp': {
+      if (!ctx?.redactor) throw new Error('mailbox:otp requires a protected flow execution context');
+      const name = node.variable ?? 'otpCode';
+      if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name) || name === '__proto__' || name === 'constructor' || name === 'prototype') {
+        throw new Error('mailbox:otp invalid output variable');
+      }
+      const code = await waitForMailboxOtp(ctx.profileServices?.mailbox,node, value => ctx.redactor!.remember(value));
+      // Keep the OTP in run memory only, even with a non-secret-looking variable name.
+      ctx.variables[name] = code;
       break;
     }
 
@@ -4091,13 +4159,33 @@ async function runFlow(id: string, vars?: Record<string, string>): Promise<{ pas
   const config = readConfig();
   const allowAiSummary = process.argv.includes('--ai') && !process.argv.includes('--no-ai') && (!ciMode || (config.policies?.allowAiInCi || 'summary-only') !== 'off');
 
-  if (!jsonOutput) { printLogo(); divider(); }
+  if (!jsonOutput && !process.argv.includes('--dry-run')) { printLogo(); divider(); }
   let flow: ReturnType<DatabaseManager['resolveFlow']>;
   try { flow = db.resolveFlow(id); } catch (err) {
     if (err instanceof AmbiguousFlowError) throw new CliUsageError(err.message);
     throw err;
   }
   if (!flow) throw new CliUsageError('Flow not found: ' + id);
+  if (process.argv.includes('--dry-run')) {
+    // A click, fill, script, even GET navigation can cause application changes.
+    // Dry-run therefore plans only, without resolving auth or launching a page.
+    let graph: { nodes?: Record<string, unknown>[] };
+    try { graph = JSON.parse(flow.graph); } catch { throw new CliUsageError('Invalid graph'); }
+    if (!Array.isArray(graph.nodes)) throw new CliUsageError('Invalid graph');
+    const actions = graph.nodes.filter(node => node.type === 'action' && typeof node.action === 'string');
+    if (!actions.length) throw new CliUsageError('Flow has no executable actions');
+    const skippedSteps = actions.map((node, i) => ({
+      stepNumber: i + 1,
+      action: /^[a-z][a-z:-]{0,39}$/.test(String(node.action)) ? String(node.action) : 'unknown',
+      reason: node.action === 'click' ? 'Click may submit/save or otherwise mutate target' : 'Plan only; no target execution',
+    }));
+    const jsonResult = { dryRun: true, passed: null, runId: null, skippedSteps, message: 'Plan only; no target I/O or QA verdict' };
+    if (!jsonOutput) {
+      console.log('Dry-run plan only — no target I/O, authentication, mutations or QA verdict.');
+      for (const item of skippedSteps) console.log(`  Step ${item.stepNumber} (${item.action}): skipped — ${item.reason}`);
+    }
+    return { passed: true, runId: '', ...(jsonOutput ? { jsonResult } : {}) };
+  }
   if (!jsonOutput) {
     console.log(chalk.bold('\n  Running: ') + chalk.white(flow.name)
       + (visible ? chalk.yellow(' [visible]') : '')
@@ -8741,14 +8829,58 @@ async function runSuiteCreate(name: string) {
   console.log();
 }
 
-async function runSuiteAdd(suiteName: string, flowName: string) {
+async function runSuiteAdd(suiteName: string, flowName: string, profileName?: string) {
   const suite = db.findSuiteByNameOrId(suiteName);
   if (!suite) { errorMsg('Suite not found: ' + suiteName); process.exit(1); }
   const flow = db.resolveFlow(flowName);
   if (!flow) { errorMsg('Flow not found: ' + flowName); process.exit(1); }
-  db.addFlowToSuite(suite.id, flow.id);
+  if (profileName !== undefined) validateSuiteProfile(profileName);
+  db.addFlowToSuite(suite.id, flow.id, profileName);
   success(`Added "${flow.name}" to suite "${suite.name}"`);
   console.log();
+}
+
+function validateSuiteProfile(name: string): GhostrunProfile {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) throw new CliUsageError('Invalid suite entry profile name');
+  const profile = getProfile(name);
+  if (!profile) throw new CliUsageError('Suite entry profile not found: ' + name);
+  return profile;
+}
+
+async function runSuiteExport(name: string, file: string) {
+  const suite = db.findSuiteByNameOrId(name);
+  if (!suite) throw new CliUsageError('Suite not found');
+  const flows = db.getSuiteFlows(suite.id);
+  // Portable membership uses exact names, not project-local SQLite IDs.
+  const entries = flows.map(f => {
+    if (db.findFlowsByExactName(f.flowName).length !== 1) throw new CliUsageError('Cannot export ambiguous flow name');
+    return { flow: f.flowName, ...(f.profileName ? { profile: f.profileName } : {}) };
+  });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, name: suite.name, description: suite.description, entries }, null, 2) + '\n', { flag: 'wx' });
+  success('Suite exported');
+}
+
+async function runSuiteImport(file: string, asNew?: string) {
+  let data: unknown;
+  try { if (fs.statSync(file).size > 1024*1024) throw new Error(); data = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch { throw new CliUsageError('Invalid suite file'); }
+  const raw = data as { version?: unknown; name?: unknown; description?: unknown; entries?: unknown };
+  if (!raw || raw.version !== 1 || typeof raw.name !== 'string' || !raw.name.trim()
+      || (raw.description != null && typeof raw.description !== 'string') || !Array.isArray(raw.entries) || raw.entries.length > 1000)
+    throw new CliUsageError('Invalid suite file schema');
+  const name = (asNew ?? raw.name).trim();
+  if (!name || db.listSuites().some(s => s.name.trim().toLowerCase() === name.toLowerCase()))
+    throw new CliUsageError('Suite name already exists or is empty; use --as-new <name>');
+  const entries = raw.entries.map(entry => {
+    if (!entry || typeof entry.flow !== 'string' || !entry.flow.trim()
+        || (entry.profile !== undefined && typeof entry.profile !== 'string')) throw new CliUsageError('Invalid suite entry');
+    const matches = db.findFlowsByExactName(entry.flow);
+    if (matches.length !== 1) throw new CliUsageError('Suite entry flow is missing or ambiguous');
+    if (entry.profile !== undefined) validateSuiteProfile(entry.profile);
+    return { flowId: matches[0].id, profileName: entry.profile };
+  });
+  db.importSuite({ name, description: raw.description as string | undefined }, entries);
+  success('Suite imported');
 }
 
 async function runSuiteList() {
@@ -8772,13 +8904,14 @@ async function runSuiteShow(name: string) {
   if (flows.length === 0) { warn('No flows in this suite.'); console.log(); return; }
   console.log(chalk.gray('  #   Flow Name'));
   console.log(chalk.gray('  ' + '─'.repeat(44)));
-  flows.forEach((f, i) => console.log(`  ${chalk.gray(String(i + 1).padStart(2))}  ${chalk.white(f.flowName)}`));
+  flows.forEach((f, i) => console.log(`  ${chalk.gray(String(i + 1).padStart(2))}  ${chalk.white(f.flowName)}${f.profileName ? chalk.gray(' [' + f.profileName + ']') : ''}`));
   console.log();
 }
 
 async function runSuiteRun(name: string, vars?: Record<string, string>) {
   const ci = process.argv.includes('--ci');
   const parallel = process.argv.includes('--parallel');
+  const authCache = process.argv.includes('--login-once') ? new Map<string, Promise<ResolvedProfileAuth | null>>() : undefined;
   const output = parseFlagValue(process.argv, '--output');
   const jsonOutput = output === 'json';
   const reporter = parseFlagValue(process.argv, '--reporter');
@@ -8788,10 +8921,18 @@ async function runSuiteRun(name: string, vars?: Record<string, string>) {
   const suite = db.findSuiteByNameOrId(name);
   const profile = getSelectedProfile();
   const flows = suite ? db.getSuiteFlows(suite.id) : [];
+  let profileError = false;
+  const entryProfiles = new Map<string, GhostrunProfile>();
+  for (const entry of flows) {
+    if (!entry.profileName || entryProfiles.has(entry.profileName)) continue;
+    try { entryProfiles.set(entry.profileName, validateSuiteProfile(entry.profileName)); }
+    catch { profileError = true; }
+  }
   const error = !suite ? 'Suite not found: ' + name
     : getSelectedProfileName() && !profile ? 'Profile not found: ' + getSelectedProfileName()
+    : profileError ? 'Invalid or missing suite entry profile'
     : !flows.length ? 'No flows in this suite.' : undefined;
-  type SuiteFlowResult = { index: number; flowId: string; name: string; passed: boolean; runId: string | null; duration: number; error?: string; configError?: boolean };
+  type SuiteFlowResult = { index: number; flowId: string; name: string; profile: string | null; passed: boolean; runId: string | null; duration: number; error?: string; configError?: boolean };
   const results: SuiteFlowResult[] = [];
 
   if (!jsonOutput) {
@@ -8800,10 +8941,11 @@ async function runSuiteRun(name: string, vars?: Record<string, string>) {
   }
 
   const runOne = async (sf: typeof flows[number], index: number): Promise<SuiteFlowResult> => {
-    const base = { index: index + 1, flowId: sf.flowId, name: sf.flowName };
+    const effectiveProfile = sf.profileName ? entryProfiles.get(sf.profileName)! : profile;
+    const base = { index: index + 1, flowId: sf.flowId, name: sf.flowName, profile: effectiveProfile?.name ?? null };
     try {
       const result = await executeFlow(sf.flowId, vars, {
-        quiet: true, ci, allowAiSummary,
+        quiet: true, ci, allowAiSummary, authCache, profileOverride: effectiveProfile,
         visible: process.argv.includes('--visible'),
         video: process.argv.includes('--video'),
         trace: process.argv.includes('--trace'),
@@ -8827,7 +8969,7 @@ async function runSuiteRun(name: string, vars?: Record<string, string>) {
   const passed = results.filter(r => r.passed).length;
   const failed = results.length - passed;
   const success = !error && results.length > 0 && failed === 0;
-  if (!success) process.exitCode = results.some(r => r.configError) ? 2 : 1;
+  if (!success) process.exitCode = profileError || results.some(r => r.configError) ? 2 : 1;
 
   let junitPath: string | undefined;
   if (reporter === 'junit') {
@@ -11889,7 +12031,10 @@ class CliUsageError extends Error {}
 
 function validateRunFlags(command: string, argv: string[]): void {
   if (command !== 'run' && command !== 'suite:run') return;
-  const bool = new Set(['--ci','--ai','--no-ai','--visible','--video','--trace','--baseline','--no-screenshots','--help','-h', ...(command === 'suite:run' ? ['--parallel'] : [])]);
+  if (argv.includes('--dry-run') && (command !== 'run' || argv.includes('--ci'))) {
+    throw new CliUsageError('--dry-run is a planning-only run and cannot be combined with CI or suite execution');
+  }
+  const bool = new Set(['--dry-run','--ci','--ai','--no-ai','--visible','--video','--trace','--baseline','--no-screenshots','--help','-h', ...(command === 'suite:run' ? ['--parallel','--login-once'] : [])]);
   const values = new Set(['--var','--profile','--account','--output','--reporter','--baseline-threshold', ...(command === 'run' ? ['--report'] : [])]);
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -11952,6 +12097,7 @@ async function main() {
     console.log(`  ${C('run <id> --output json')}${G('JSON output with extracted data')}`);
     console.log(`  ${C('run <id> --report html')}${G('Run flow + save HTML report')}`);
     console.log(`  ${C('run <id> --reporter junit')}${G('Save JUnit XML report after run')}`);
+    console.log(`  ${C('run <id> --dry-run')}${G('Plan only; skip all steps without a QA verdict')}`);
     console.log(`  ${C('run <id> --no-screenshots')}${G('Disable persisted step screenshots')}`);
     console.log(`  ${C('run <id> --video')}${G('Record video of the run')}`);
     console.log(`  ${C('run <id> --trace')}${G('Record Playwright trace for inspection')}`);
@@ -12013,7 +12159,9 @@ async function main() {
 
     H('Test Suites');
     console.log(`  ${C('suite:create <name>')}${G('Create a test suite')}`);
-    console.log(`  ${C('suite:add <suite> <flow>')}${G('Add a flow to a suite')}`);
+    console.log(`  ${C('suite:add <suite> <flow> [--profile name]')}${G('Add a flow to a suite')}`);
+    console.log(`  ${C('suite:export <suite> <file>')}${G('Export portable suite membership')}`);
+    console.log(`  ${C('suite:import <file> [--as-new name]')}${G('Import portable suite membership')}`);
     console.log(`  ${C('suite:list')}${G('List all suites')}`);
     console.log(`  ${C('suite:show <suite>')}${G('Show flows in a suite')}`);
     console.log(`  ${C('suite:run <suite> [--var k=v] [--parallel]')}${G('Run all flows in a suite')}`);
@@ -12409,7 +12557,14 @@ async function main() {
       await runSuiteCreate(args[1]); break;
     case 'suite:add':
       if (!args[1] || !args[2]) { errorMsg('Usage: suite:add <suite> <flow>'); process.exit(1); }
-      await runSuiteAdd(args[1], args[2]); break;
+      if (args.length !== 3 && (args.length !== 5 || args[3] !== '--profile')) throw new CliUsageError('Usage: suite:add <suite> <flow> [--profile <name>]');
+      await runSuiteAdd(args[1], args[2], args[4]); break;
+    case 'suite:export':
+      if (args.length !== 3) throw new CliUsageError('Usage: suite:export <suite> <file>');
+      await runSuiteExport(args[1], args[2]); break;
+    case 'suite:import':
+      if (args.length !== 2 && (args.length !== 4 || args[2] !== '--as-new')) throw new CliUsageError('Usage: suite:import <file> [--as-new <name>]');
+      await runSuiteImport(args[1], args[3]); break;
     case 'suite:list':      await runSuiteList(); break;
     case 'suite:show':
       if (!args[1]) { errorMsg('Suite name or ID required'); process.exit(1); }

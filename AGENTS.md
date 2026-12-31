@@ -1,6 +1,6 @@
 # GhostRun — Guide for AI Agents
 
-**Version:** 2.0.0-alpha.22 (prerelease; pin for deterministic CI)
+**Version:** 2.0.0-alpha.23 (prerelease; pin for deterministic CI)
 **Audience:** Claude, Cursor, Copilot, and any MCP-capable assistant operating GhostRun for a SaaS team.
 
 GhostRun is a **local-first QA agent**: record browser/API flows, run them against staging with shared credentials, publish CI artifacts, and investigate failures — without a cloud account.
@@ -24,7 +24,7 @@ GhostRun is a **local-first QA agent**: record browser/API flows, run them again
 | Magic-link email SaaS | Optional `profile.services.email` (Mailpit) + `email:*` flow actions |
 | OAuth / SSO | `auth.strategy: storage-state` — record session once, reuse |
 
-**Install for this prerelease:** `npm install --save-dev --save-exact ghostrun-cli@2.0.0-alpha.22`, then verify `npx --no-install ghostrun --version` reports 2.0.0-alpha.22. Use Node 22.14+ or Node 24 LTS. Run `npx --no-install ghostrun doctor` before staging QA.
+**Install for this prerelease:** `npm install --save-dev --save-exact ghostrun-cli@2.0.0-alpha.23`, then verify `npx --no-install ghostrun --version` reports 2.0.0-alpha.23. Use Node 22.14+ or Node 24 LTS. Run `npx --no-install ghostrun doctor` before staging QA.
 
 **Default entry:** `ghostrun` alone opens the smart home menu. No commands to memorize.
 

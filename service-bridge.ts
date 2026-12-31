@@ -23,6 +23,7 @@ export interface WebhookServiceConfig {
 }
 
 export interface ProfileServices {
+  mailbox?: import('./mailbox-otp').MailboxServiceConfig;
   email?: EmailServiceConfig;
   webhook?: WebhookServiceConfig;
   mysql?: { connectionSecret?: string; allowedHosts?: string[]; tlsCa?: string; maxExecutionTimeMs?: number };

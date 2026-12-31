@@ -42,7 +42,7 @@ jobs:
         run: bash scripts/provision-release-mysql-fixtures.sh
       - name: Audit locked dependency graph
         run: npm audit
-      - name: Test actual installed package (checks A–G)
+      - name: Test actual installed package (checks A–G and G23-01–21)
         run: npm run qa:release
       - name: Upload installed-package QA evidence
         if: always()

@@ -1,6 +1,6 @@
 {
   "name": "ghostrun-cli",
-  "version": "2.0.0-alpha.22",
+  "version": "2.0.0-alpha.23",
   "description": "Local-first CLI for browser automation, API testing, and load testing",
   "repository": {
     "type": "git",
@@ -85,13 +85,16 @@
     "ollama": "^0.6.3",
     "pixelmatch": "^7.2.0",
     "playwright": "1.61.1",
-    "pngjs": "^7.0.0"
+    "pngjs": "^7.0.0",
+    "saxes": "6.0.0",
+    "yauzl": "3.4.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.8",
     "@types/node": "^20.19.43",
     "@types/node-cron": "^3.0.11",
     "@types/pngjs": "^6.0.5",
+    "@types/yauzl": "3.4.0",
     "@typescript-eslint/eslint-plugin": "^8.65.0",
     "@typescript-eslint/parser": "^8.65.0",
     "@vitest/coverage-v8": "4.1.12",

@@ -29,22 +29,22 @@ Record browser flows once, replay them in CI, monitor staging, and let AI assist
 
 ## Install
 
-**For the 2.0 QA pilot, pin the published prerelease** (the stable npm `latest` tag is still 1.3.0). Alpha.22 requires Node.js 22.14.0+ and Node-API 10; use a current patched Node 22 or 24 LTS. See [native runtime requirements](docs/native-runtime.md).
+**For the 2.0 QA pilot, pin this exact prerelease once published** (the stable npm `latest` tag is still 1.3.0). Alpha.23 requires Node.js 22.14.0+ and Node-API 10; use a current patched Node 22 or 24 LTS. See [native runtime requirements](docs/native-runtime.md).
 
 ```bash
-npm install --save-dev --save-exact ghostrun-cli@2.0.0-alpha.22
-npx --no-install ghostrun --version   # Must report 2.0.0-alpha.22
+npm install --save-dev --save-exact ghostrun-cli@2.0.0-alpha.23
+npx --no-install ghostrun --version   # Must report 2.0.0-alpha.23
 npx --no-install ghostrun             # interactive .ghostrun/ setup
 npx --no-install ghostrun audit
 ```
 
-For a global CLI (used in the examples below), run `npm install -g ghostrun-cli@2.0.0-alpha.22`. For project-local installations, prefix the examples with `npx --no-install`. The moving prerelease tag is `npm install -g ghostrun-cli@next`; pin an exact version for CI or shared use. Plain `npm install -g ghostrun-cli` installs stable 1.3.0, which does not support the 2.0 suite commands in this README. This is an alpha pilot, not a promotion of the stable tag. Alpha.22 includes native SQLite artifacts; installation still depends on platform compatibility and keytar requirements. For browser flows, install the browser matching the locked Playwright dependency.
+For a global CLI (used in the examples below), run `npm install -g ghostrun-cli@2.0.0-alpha.23`. For project-local installations, prefix the examples with `npx --no-install`. The moving prerelease tag is `npm install -g ghostrun-cli@next`; pin an exact version for CI or shared use. Plain `npm install -g ghostrun-cli` installs stable 1.3.0, which does not support the 2.0 suite commands in this README. This is an alpha pilot, not a promotion of the stable tag. Alpha.23 includes native SQLite artifacts; installation still depends on platform compatibility and keytar requirements. For browser flows, install the browser matching the locked Playwright dependency.
 
 Use staging or local trusted data only during the pilot. Alpha.19 includes the [local dashboard hardening](docs/security.md). Keep it on loopback; do not expose it to other users or networks. The older alpha.18 dashboard lacks these protections. The published alpha.19 [MySQL checks](docs/mysql-fixture-experiment.md) are local synthetic fixtures only. Alpha.20 extends this with explicitly authorized [MySQL staging TLS checks](docs/mysql-staging-tls.md). This is experimental, and does not support production databases.
 
-## Upgrading to alpha.22
+## Upgrading to alpha.23
 
-Alpha.22 is a published prerelease. It fixes asynchronous downloads, strict-CSP waits, and screenshot privacy; the installed-package gate must pass before publication of future releases.
+Alpha.23 is a release candidate; publication requires the installed-package gate to be green. It retains alpha.22 fixes for asynchronous downloads, strict-CSP waits and screenshot privacy, and adds authentication readiness, suite portability and session reuse, explicit teardown, XLSX checks, an optional test inbox, bounded assertions, configured screenshot masks and dry-run planning. See the [alpha.23 staging QA reference](REFERENCE.md#alpha23-staging-qa).
 
 - Flow inputs resolve in priority order: explicit `--var KEY=value`, profile `variables`, the project's `.ghostrun.env`, then the process environment. An unresolved placeholder fails the flow (exit 1) instead of being passed through. Invalid configuration, unknown command/flag, explicit missing profile and unsupported Node (<22.14.0) exit 2; actual test failures exit 1.
 - Reimporting an existing flow updates it in place instead of silently creating a duplicate; existing identity and version are retained. Use `ghostrun flow:import file.flow.json --as-new` only for a deliberately distinct import with its own unique name. Duplicate names fail rather than guessing.
@@ -76,7 +76,7 @@ For file exports, prefer built-in `capture:download` and `assert:csv`. They requ
 
 For other asynchronous page results, use a trusted `wait:condition` action or return a Promise from `eval` (bounded by its step timeout). Both work with a strict CSP for supported expressions. Never depend on screenshot timing. See [page script migration](REFERENCE.md#page-script-migration) for details. Runs are deterministic by default; model analysis is explicit via `--ai`, and repair suggestions never mutate the stored flow during execution.
 
-Release candidates must pass `npm run qa:release` on Node 22.14 and 24, using local fixtures and the actual installed tarball. The gate checks both correct and deliberately incorrect outcomes, strict CSP, screenshot privacy, CLI and MCP contracts and verified read-only MySQL TLS. CI attaches the Markdown report and JUnit results.
+Release candidates must pass `npm run qa:release` on Node 22.14 and 24, using local fixtures and the actual installed tarball. The gate checks both correct and deliberately incorrect outcomes, strict CSP, screenshot privacy, CLI and MCP contracts and verified read-only MySQL TLS. CI attaches the Markdown report and JUnit results. Alpha.23 additionally requires G23-01–21, with G23-21 explicitly proving all prior checks pass.
 
 Review each page script and the browser target before enabling it; scripts execute in the page's context with the browser session's permissions. Prefer built-in actions for ordinary tests. This is not a sandbox for untrusted JavaScript.
 

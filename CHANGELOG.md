@@ -8,7 +8,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-## [2.0.0-alpha.22] — 2026-12-30 (release candidate)
+## [2.0.0-alpha.23] — release candidate
+
+### Staging QA fixes
+- Fix direct login flow execution with an OTP-bypass profile; use an explicit authenticated URL readiness check after the final login action (G23-01, G23-18).
+- Preserve HTTP redirect following by default; opt in to `redirect: "manual"` to verify 302 and Location. Honor inclusive `status:range` strings (e.g. `"401-403"`), retaining numeric min/max (G23-02–06).
+- Keep downloaded XLSX bytes in memory for bounded `assert:xlsx` checks. `assert:csv` reports a clear format error for XLSX; XLSX cell mismatches identify row/column rather than values (G23-07–09).
+- Explicit teardown nodes run after either success or failure without converting a failed test to a pass (G23-10, G23-11).
+- Bound `assert:visible` by the step timeout and poll promptly for transient visible messages (G23-12, G23-20).
+- Add per-entry suite profiles and portable suite export/import; explicit `--login-once` reuses in-memory authenticated state across same-profile/account flows with fresh contexts (G23-13, G23-14, G23-17).
+- Add trusted-project screenshot masked selectors and fail-closed visual evidence retention; add a non-executing `--dry-run` plan that lists skipped steps and does not produce a test PASS (G23-15, G23-16).
+- Add optional pluggable test inbox OTP retrieval into a redacted in-memory variable (G23-19); no real mailbox access by default.
+
+### Release gate
+- Add G23-01 through G23-21 to the installed-package gate. Both Node 22.14 and 24 must pass all new checks and the complete original A–G suite. Installed package docs must carry the candidate version. Do not publish before green gate evidence.
+
+## [2.0.0-alpha.22] — 2026-12-30
 
 ### Fixed
 - Poll trusted page conditions from Node using CSP-compatible evaluation. Errors distinguish expression failure or CSP blocking from a genuine timeout (A5).

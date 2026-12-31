@@ -18,7 +18,7 @@ export async function bounded<T>(task: Promise<T>, timeout: number, message: str
 
 const LIMIT = 4 * 1024 * 1024;
 
-export async function captureDownload(page: Page, selector: string, timeout: number): Promise<string> {
+export async function captureDownload(page: Page, selector: string, timeout: number): Promise<Buffer> {
   if (!selector) throw new Error('capture:download requires selector');
   // Browser automation code, not user-provided page scripts. The hook is active
   // only around the requested click and captures CSV Blobs even without an anchor.
@@ -31,12 +31,17 @@ export async function captureDownload(page: Page, selector: string, timeout: num
     await bounded(page.evaluate(({key, max}) => {
       const root = window as unknown as Record<string, any>;
       const original = URL.createObjectURL;
-      const state = { original, text: undefined as string | undefined, tooLarge: false };
+      const state = { original, encoded: undefined as string | undefined, tooLarge: false };
       root[key] = state;
       URL.createObjectURL = function(object) {
-        if (object instanceof Blob && /csv|text\/plain|octet-stream/i.test(object.type || 'text/plain')) {
+        if (object instanceof Blob && /csv|text\/plain|octet-stream|spreadsheetml/i.test(object.type || 'text/plain')) {
           if (object.size > max) state.tooLarge = true;
-          else if (state.text === undefined) void object.text().then(text => { state.text ??= text; }, () => {});
+          else if (state.encoded === undefined) void object.arrayBuffer().then(buffer => {
+            const bytes = new Uint8Array(buffer);
+            let raw = '';
+            for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
+            state.encoded ??= btoa(raw);
+          }, () => {});
         }
         return original.call(URL, object);
       };
@@ -55,20 +60,20 @@ export async function captureDownload(page: Page, selector: string, timeout: num
             if (size > LIMIT) { stream.destroy(); throw new Error('capture:download exceeds 4 MiB'); }
             chunks.push(buffer);
           }
-          return Buffer.concat(chunks).toString('utf8');
+          return Buffer.concat(chunks);
         })();
         return await bounded(read, Math.max(1, deadline-Date.now()), 'capture:download payload timed out');
       }
       const captured = await bounded(page.evaluate(key => {
         const data = (window as unknown as Record<string, any>)[key];
-        return data && {text:data.text, tooLarge:data.tooLarge};
+        return data && {encoded:data.encoded, tooLarge:data.tooLarge};
       }, key), Math.max(1, deadline-Date.now()), 'capture:download payload timed out').catch(error => {
         // Navigation can destroy the hook as an actual download starts.
         if (download) return undefined;
         throw error;
       });
       if (captured?.tooLarge) throw new Error('capture:download exceeds 4 MiB');
-      if (typeof captured?.text === 'string') return captured.text;
+      if (typeof captured?.encoded === 'string') return Buffer.from(captured.encoded, 'base64');
       await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(0, deadline-Date.now()))));
     }
     throw new Error('capture:download timed out waiting for a payload');
@@ -110,13 +115,14 @@ export function parseCsv(input: string): string[][] {
   return rows;
 }
 
-export function assertCsv(payload: string | undefined, headers: unknown, rows: unknown): void {
-  if (typeof payload !== 'string') throw new Error('assert:csv no captured download payload');
+export function assertCsv(payload: string | Buffer | undefined, headers: unknown, rows: unknown): void {
+  if (payload === undefined) throw new Error('assert:csv no captured download payload');
+  if (Buffer.isBuffer(payload) && payload.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4]))) throw new Error('assert:csv download is ZIP/XLSX, not CSV');
   if (!Array.isArray(headers) || !headers.length || !headers.every(c => typeof c === 'string') ||
       !Array.isArray(rows) || !rows.every(r => Array.isArray(r) && r.length === headers.length && r.every(c => typeof c === 'string'))) {
     throw new Error('assert:csv requires string headers and rows matching header width');
   }
-  const actual = parseCsv(payload);
+  const actual = parseCsv(typeof payload === 'string' ? payload : payload.toString('utf8'));
   const expected = [headers, ...rows] as string[][];
   if (actual.length !== expected.length) throw new Error('assert:csv row count mismatch: expected '+(expected.length-1)+', got '+Math.max(0,actual.length-1));
   for (let r=0;r<expected.length;r++) {

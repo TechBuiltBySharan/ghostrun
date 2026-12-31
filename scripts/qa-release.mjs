@@ -284,6 +284,29 @@ async function main(){
   }
  });
  await mysqlGate();
+ // Preserve the old gate in full, including its real TLS fixture.
+ const context={check,assert,config,profile,flow,run,verdict,listen,close,ensureCode,secrets,noSecrets,project,gr,req,work,defaultFlags,walk,env,cli,cmd};
+ for(const [module,entry] of [
+  ['./qa23-auth.mjs','qa23Auth'], ['./qa23-api.mjs','qa23Api'],
+  ['./qa23-suites.mjs','qa23Suites'], ['./qa23-ui.mjs','qa23Ui'],
+  ['./qa23-mailbox.mjs','qa23Mailbox'],
+ ]){
+  config(false);
+  // Load within the reporting guard so an incomplete fixture module cannot
+  // prevent the Markdown/JUnit artifacts from documenting a blocked release.
+  try{
+   const gate=(await import(module))[entry];
+   assert.equal(typeof gate,'function','Missing gate export: '+entry);
+   await gate(context);
+  }catch(e){logCheck('G23-HARNESS','Alpha.23 fixture '+entry+' completed',false,Date.now(),e)}
+ }
+ await check('G23-21','Every original alpha.22 release gate check passed exactly once',async()=>{
+  for(const id of baseExpected){
+   const matches=results.filter(r=>r.id===id);
+   assert.equal(matches.length,1,'Missing or duplicate alpha.22 check: '+id);
+   assert(matches[0].ok,'Alpha.22 regression: '+id);
+  }
+ });
 }
 async function mysqlGate(){
  await check('G1','Loopback fixture read-only query passes',async()=>{
@@ -348,8 +371,9 @@ async function mysqlGate(){
  });
 }
 function escapeXml(s){return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&apos;")}
+const baseExpected=['SETUP',...Array.from({length:5},(_,i)=>'A'+(i+1)),...Array.from({length:6},(_,i)=>'B'+(i+1)),...Array.from({length:6},(_,i)=>'C'+(i+1)),...Array.from({length:3},(_,i)=>'D'+(i+1)),...Array.from({length:4},(_,i)=>'E'+(i+1)),...Array.from({length:4},(_,i)=>'F'+(i+1)),...Array.from({length:14},(_,i)=>'G'+(i+1))];
 function writeReports(){
- const expected=['SETUP',...Array.from({length:5},(_,i)=>'A'+(i+1)),...Array.from({length:6},(_,i)=>'B'+(i+1)),...Array.from({length:6},(_,i)=>'C'+(i+1)),...Array.from({length:3},(_,i)=>'D'+(i+1)),...Array.from({length:4},(_,i)=>'E'+(i+1)),...Array.from({length:4},(_,i)=>'F'+(i+1)),...Array.from({length:14},(_,i)=>'G'+(i+1))];
+ const expected=[...baseExpected,...Array.from({length:21},(_,i)=>'G23-'+String(i+1).padStart(2,'0'))];
  for(const id of expected)if(results.filter(r=>r.id===id).length!==1)results.push({id,title:'Required check missing or duplicated',ok:false,ms:0,error:'Release gate incomplete'});
  const total=results.length,fail=results.filter(r=>!r.ok).length;
  const report=['# GhostRun release gate', '', 'Version: '+pkg.version+' | Node '+process.version,'', 'Passed: '+(total-fail)+' / '+total, '', '| ID | Result | Check | Duration |', '|---|---|---|---|',...results.map(r=>'| '+r.id+' | '+(r.ok?'PASS':'FAIL')+' | '+r.title.replaceAll('|','\\|')+' | '+r.ms+' ms |'),'',...results.filter(r=>!r.ok).flatMap(r=>['## '+r.id+' failure','',r.error,''])].join('\n');
