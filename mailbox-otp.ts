@@ -101,11 +101,18 @@ export async function waitForMailboxOtp(config: MailboxServiceConfig | undefined
   const start = Date.now(), end = start + timeout;
   while (Date.now() < end) {
     let data: unknown;
+    const signal = AbortSignal.timeout(Math.max(1,end-Date.now()));
     try {
-      const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(Math.max(1,end-Date.now())) });
+      const response = await fetch(url, { headers, redirect: 'error', signal });
       if (!response.ok) throw new Error();
       data = await bodyJson(response);
-    } catch { throw new Error('mailbox:otp inbox request failed or exceeded limits'); }
+    } catch {
+      // A poll started near the deadline may abort before the response arrives.
+      // Treat deadline expiry consistently, while keeping other failures redacted.
+      if (signal.aborted || Date.now() >= end) break;
+      throw new Error('mailbox:otp inbox request failed or exceeded limits');
+    }
+    if (Date.now() >= end) break;
     if (!data || typeof data !== 'object' || !Array.isArray((data as {messages?:unknown}).messages)) throw new Error('mailbox:otp invalid inbox response');
     const messages = (data as {messages: unknown[]}).messages;
     if (messages.length > 100) throw new Error('mailbox:otp too many inbox messages');
@@ -120,7 +127,7 @@ export async function waitForMailboxOtp(config: MailboxServiceConfig | undefined
     if (eligible.length) {
       // Use only the newest correlated email, never fall back to an older code.
       const code = await matchCode(pattern,eligible[0].text,end-Date.now());
-      if (code) { remember(code); return code; }
+      if (code && Date.now() < end) { remember(code); return code; }
     }
     await new Promise(r => setTimeout(r,Math.max(0,Math.min(200,end-Date.now()))));
   }

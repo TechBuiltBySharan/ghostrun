@@ -30,8 +30,18 @@ describe('optional test inbox OTP adapter',()=>{
     expect(requested).toBe(1);
   });
   it('times out stale mail; neither code nor body in errors',async()=>{
-    const cfg=await inbox((_q,r)=>r.end(JSON.stringify({messages:[{to:node.to,subject:node.subject,text:'Your code is '+code,receivedAt:0}]})));
-    await expect(waitForMailboxOtp(cfg,{...node,timeoutMs:250},()=>{})).rejects.toThrow('timed out');
+    let requested=0;
+    const cfg=await inbox((_q,r)=>{requested++;r.end(JSON.stringify({messages:[{to:node.to,subject:node.subject,text:'Your code is '+code,receivedAt:0}]}));});
+    const remembered:string[]=[];
+    await expect(waitForMailboxOtp(cfg,{...node,timeoutMs:1000},v=>remembered.push(v))).rejects.toThrow('timed out');
+    expect(requested).toBeGreaterThan(0);
+    expect(remembered).toEqual([]);
+  });
+  it('reports the deadline consistently when an inbox request stalls',async()=>{
+    const cfg=await inbox((_q,_r)=>{ /* do not send a response */ });
+    const remembered:string[]=[];
+    await expect(waitForMailboxOtp(cfg,{...node,timeoutMs:250},v=>remembered.push(v))).rejects.toThrow('timed out waiting for a matching code');
+    expect(remembered).toEqual([]);
   });
   it('requires env named secret without exposing it',async()=>{
     const token='secret-fixture-token';const cfg=await inbox((q,r)=>{r.statusCode=q.headers.authorization==='Bearer '+token?200:401;r.end(JSON.stringify({messages:[{to:node.to,subject:node.subject,text:'Your code is '+code,receivedAt:Date.now()}]}));});

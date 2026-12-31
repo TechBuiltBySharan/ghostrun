@@ -496,13 +496,16 @@ async function waitForMailboxOtp(config, node, remember, readEnv = (k) => proces
   const start = Date.now(), end = start + timeout;
   while (Date.now() < end) {
     let data;
+    const signal = AbortSignal.timeout(Math.max(1, end - Date.now()));
     try {
-      const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(Math.max(1, end - Date.now())) });
+      const response = await fetch(url, { headers, redirect: "error", signal });
       if (!response.ok) throw new Error();
       data = await bodyJson(response);
     } catch {
+      if (signal.aborted || Date.now() >= end) break;
       throw new Error("mailbox:otp inbox request failed or exceeded limits");
     }
+    if (Date.now() >= end) break;
     if (!data || typeof data !== "object" || !Array.isArray(data.messages)) throw new Error("mailbox:otp invalid inbox response");
     const messages = data.messages;
     if (messages.length > 100) throw new Error("mailbox:otp too many inbox messages");
@@ -513,7 +516,7 @@ async function waitForMailboxOtp(config, node, remember, readEnv = (k) => proces
     }).sort((a, b) => b.receivedAt - a.receivedAt);
     if (eligible.length) {
       const code = await matchCode(pattern, eligible[0].text, end - Date.now());
-      if (code) {
+      if (code && Date.now() < end) {
         remember(code);
         return code;
       }
