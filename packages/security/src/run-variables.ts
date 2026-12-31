@@ -143,7 +143,7 @@ export function graphNeedsPrivateEvidence(nodes: Array<Record<string, unknown>>,
   };
   return nodes.some(node =>
     inspect(node) ||
-    ['extract','extract:json','email:wait','email:extract-link','email:extract-otp','email:click-link','webhook:wait','db:query'].includes(String(node.action)) ||
+    ['extract','extract:json','mailbox:otp','email:wait','email:extract-link','email:extract-otp','email:click-link','webhook:wait','db:query'].includes(String(node.action)) ||
     (node.action === 'http:request' && !!node.extract) ||
     isSensitiveVariable(String(node.variable || '')) ||
     (['fill', 'type'].includes(String(node.action)) && isSensitiveVariable(String(node.label || '') + ' ' + String(node.selector || '')))

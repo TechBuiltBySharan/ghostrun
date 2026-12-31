@@ -1,6 +1,6 @@
 # GhostRun — Guide for AI Agents
 
-**Version:** 2.0.0-alpha.18 (prerelease; pin for deterministic CI)
+**Version:** 2.0.0-alpha.23 (prerelease; pin for deterministic CI)
 **Audience:** Claude, Cursor, Copilot, and any MCP-capable assistant operating GhostRun for a SaaS team.
 
 GhostRun is a **local-first QA agent**: record browser/API flows, run them against staging with shared credentials, publish CI artifacts, and investigate failures — without a cloud account.
@@ -23,6 +23,8 @@ GhostRun is a **local-first QA agent**: record browser/API flows, run them again
 | Phone / WhatsApp OTP SaaS | Profile `auth.strategy: otp-bypass` + `STAGING_TEST_OTP` env (staging test code, default `000000`) |
 | Magic-link email SaaS | Optional `profile.services.email` (Mailpit) + `email:*` flow actions |
 | OAuth / SSO | `auth.strategy: storage-state` — record session once, reuse |
+
+**Install for this prerelease:** `npm install --save-dev --save-exact ghostrun-cli@2.0.0-alpha.23`, then verify `npx --no-install ghostrun --version` reports 2.0.0-alpha.23. Use Node 22.14+ or Node 24 LTS. Run `npx --no-install ghostrun doctor` before staging QA.
 
 **Default entry:** `ghostrun` alone opens the smart home menu. No commands to memorize.
 
@@ -446,7 +448,7 @@ Standards: [docs/reporting-standards.md](docs/reporting-standards.md)
 - Multi-repo dashboard (each repo is isolated)
 - Package still monolith CLI (executor packages exist but CLI is primary)
 
-**Verdict:** Ready as a **staging QA agent** for typical SaaS (form login, OTP bypass, CRUD flows, API checks, RLS assertions, CI gates). Treat **2.0.0-alpha.18** as alpha — pin version, run `ghostrun doctor` after upgrades.
+**Verdict:** Suitable for controlled staging QA pilots; validate each application's auth, fixtures and failure cases independently. Treat this prerelease as alpha; pin its version and run `ghostrun doctor` after upgrades. Passing local fixtures is not a sign-off on a live application.
 
 ---
 

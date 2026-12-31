@@ -336,9 +336,9 @@ var init_vault = __esm({
        */
       async loadCredentials() {
         const fs5 = await import("fs");
-        const path5 = await import("path");
-        const configDir = path5.join(process.env.HOME || ".", ".ghostrun", "vault");
-        const metaPath = path5.join(configDir, "credentials.meta.json");
+        const path6 = await import("path");
+        const configDir = path6.join(process.env.HOME || ".", ".ghostrun", "vault");
+        const metaPath = path6.join(configDir, "credentials.meta.json");
         if (fs5.existsSync(metaPath)) {
           try {
             const content = await fs5.promises.readFile(metaPath, "utf-8");
@@ -360,12 +360,12 @@ var init_vault = __esm({
        */
       async persistCredentials() {
         const fs5 = await import("fs");
-        const path5 = await import("path");
-        const configDir = path5.join(process.env.HOME || ".", ".ghostrun", "vault");
+        const path6 = await import("path");
+        const configDir = path6.join(process.env.HOME || ".", ".ghostrun", "vault");
         if (!fs5.existsSync(configDir)) {
           fs5.mkdirSync(configDir, { recursive: true });
         }
-        const metaPath = path5.join(configDir, "credentials.meta.json");
+        const metaPath = path6.join(configDir, "credentials.meta.json");
         const data = Array.from(this.credentials.values()).map((cred) => ({
           ...cred,
           password: void 0
@@ -404,11 +404,133 @@ if (!(major > 22 || major === 22 && minor >= 14) || Number(process.versions.napi
   process.exit(2);
 }
 
+// mailbox-otp.ts
+var import_node_worker_threads = require("node:worker_threads");
+var INVALID_CONFIG = "mailbox:otp requires an explicit test-inbox profile with a loopback API URL";
+var MAX_RESPONSE = 128 * 1024;
+var MAX_TEXT = 8192;
+function integer(value, min, max, fallback) {
+  const n = value ?? fallback;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < min || n > max) throw new Error("mailbox:otp invalid timeout or message age");
+  return n;
+}
+function endpoint(config) {
+  if (config?.provider !== "test-inbox" || typeof config.apiUrl !== "string") throw new Error(INVALID_CONFIG);
+  let url;
+  try {
+    url = new URL(config.apiUrl);
+  } catch {
+    throw new Error(INVALID_CONFIG);
+  }
+  if (!/^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(config.apiUrl) || !["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "[::1]"].includes(url.hostname) || url.username || url.password || url.search || url.hash) throw new Error(INVALID_CONFIG);
+  return url;
+}
+async function bodyJson(response) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("mailbox:otp invalid response");
+  const chunks = [];
+  let bytes = 0;
+  try {
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      if (bytes > MAX_RESPONSE) throw new Error("mailbox:otp inbox response exceeds limit");
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } finally {
+    await reader.cancel().catch(() => {
+    });
+  }
+}
+async function matchCode(pattern, text, timeout) {
+  if (timeout <= 0) return null;
+  return new Promise((resolve4, reject) => {
+    const worker = new import_node_worker_threads.Worker(
+      "const {parentPort,workerData}=require('node:worker_threads'); try {const m=new RegExp(workerData.pattern).exec(workerData.text); parentPort.postMessage({code:m ? m[1] : null})} catch {parentPort.postMessage({invalid:true})}",
+      { eval: true, workerData: { pattern, text } }
+    );
+    let finished = false;
+    const timer = setTimeout(() => settle(void 0, "mailbox:otp regex timed out"), Math.min(timeout, 500));
+    function settle(code, error) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      worker.terminate().catch(() => {
+      });
+      if (error) reject(new Error(error));
+      else resolve4(code ?? null);
+    }
+    worker.once("message", (message) => {
+      if (message.invalid) return settle(void 0, "mailbox:otp invalid regex");
+      if (message.code == null) return settle(null);
+      if (typeof message.code !== "string" || !/^\d{4,12}$/.test(message.code)) return settle(void 0, "mailbox:otp regex must capture a 4\u201312 digit code");
+      settle(message.code);
+    });
+    worker.once("error", () => settle(void 0, "mailbox:otp regex failed"));
+    worker.once("exit", () => settle(void 0, "mailbox:otp regex failed"));
+  });
+}
+async function waitForMailboxOtp(config, node, remember, readEnv = (k) => process.env[k]) {
+  const url = endpoint(config);
+  const timeout = integer(node.timeoutMs ?? config?.timeoutMs, 100, 12e4, 3e4);
+  const maxAge = integer(config?.maxAgeMs, 100, 6e5, 12e4);
+  const to = node.to, subject = node.subject, pattern = node.pattern;
+  if (typeof to !== "string" || !to.trim() || to.length > 320 || typeof subject !== "string" || !subject.trim() || subject.length > 256 || typeof pattern !== "string" || !pattern || pattern.length > 256) {
+    throw new Error("mailbox:otp requires recipient, subject and capture regex");
+  }
+  try {
+    new RegExp(pattern);
+  } catch {
+    throw new Error("mailbox:otp invalid regex");
+  }
+  const headers = { accept: "application/json" };
+  if (config?.tokenSecret !== void 0) {
+    if (typeof config.tokenSecret !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(config.tokenSecret)) throw new Error("mailbox:otp invalid token secret name");
+    const token = readEnv(config.tokenSecret);
+    if (!token || /[\r\n]/.test(token)) throw new Error("mailbox:otp token secret unavailable");
+    remember(token);
+    headers.authorization = "Bearer " + token;
+  }
+  const start = Date.now(), end = start + timeout;
+  while (Date.now() < end) {
+    let data;
+    const signal = AbortSignal.timeout(Math.max(1, end - Date.now()));
+    try {
+      const response = await fetch(url, { headers, redirect: "error", signal });
+      if (!response.ok) throw new Error();
+      data = await bodyJson(response);
+    } catch {
+      if (signal.aborted || Date.now() >= end) break;
+      throw new Error("mailbox:otp inbox request failed or exceeded limits");
+    }
+    if (Date.now() >= end) break;
+    if (!data || typeof data !== "object" || !Array.isArray(data.messages)) throw new Error("mailbox:otp invalid inbox response");
+    const messages = data.messages;
+    if (messages.length > 100) throw new Error("mailbox:otp too many inbox messages");
+    const eligible = messages.filter((msg) => {
+      if (!msg || typeof msg !== "object") return false;
+      const m = msg;
+      return typeof m.to === "string" && m.to.toLowerCase() === to.toLowerCase() && typeof m.subject === "string" && m.subject.toLowerCase().includes(subject.toLowerCase()) && typeof m.text === "string" && m.text.length <= MAX_TEXT && typeof m.receivedAt === "number" && Number.isFinite(m.receivedAt) && m.receivedAt >= start - maxAge && m.receivedAt <= Date.now() + 5e3;
+    }).sort((a, b) => b.receivedAt - a.receivedAt);
+    if (eligible.length) {
+      const code = await matchCode(pattern, eligible[0].text, end - Date.now());
+      if (code && Date.now() < end) {
+        remember(code);
+        return code;
+      }
+    }
+    await new Promise((r) => setTimeout(r, Math.max(0, Math.min(200, end - Date.now()))));
+  }
+  throw new Error("mailbox:otp timed out waiting for a matching code");
+}
+
 // ghostrun.ts
 var import_playwright = require("playwright");
 var import_chalk = __toESM(require("chalk"));
 var fs4 = __toESM(require("fs"));
-var path4 = __toESM(require("path"));
+var path5 = __toESM(require("path"));
 var readline = __toESM(require("readline"));
 var import_crypto4 = require("crypto");
 
@@ -585,7 +707,7 @@ function graphNeedsPrivateEvidence(nodes, vars = {}) {
     return false;
   };
   return nodes.some(
-    (node) => inspect(node) || ["extract", "extract:json", "email:wait", "email:extract-link", "email:extract-otp", "email:click-link", "webhook:wait", "db:query"].includes(String(node.action)) || node.action === "http:request" && !!node.extract || isSensitiveVariable(String(node.variable || "")) || ["fill", "type"].includes(String(node.action)) && isSensitiveVariable(String(node.label || "") + " " + String(node.selector || ""))
+    (node) => inspect(node) || ["extract", "extract:json", "mailbox:otp", "email:wait", "email:extract-link", "email:extract-otp", "email:click-link", "webhook:wait", "db:query"].includes(String(node.action)) || node.action === "http:request" && !!node.extract || isSensitiveVariable(String(node.variable || "")) || ["fill", "type"].includes(String(node.action)) && isSensitiveVariable(String(node.label || "") + " " + String(node.selector || ""))
   );
 }
 function safeEmailDifference(message) {
@@ -629,13 +751,16 @@ async function captureDownload(page, selector, timeout) {
     await bounded(page.evaluate(({ key: key2, max }) => {
       const root = window;
       const original = URL.createObjectURL;
-      const state = { original, text: void 0, tooLarge: false };
+      const state = { original, encoded: void 0, tooLarge: false };
       root[key2] = state;
       URL.createObjectURL = function(object) {
-        if (object instanceof Blob && /csv|text\/plain|octet-stream/i.test(object.type || "text/plain")) {
+        if (object instanceof Blob && /csv|text\/plain|octet-stream|spreadsheetml/i.test(object.type || "text/plain")) {
           if (object.size > max) state.tooLarge = true;
-          else if (state.text === void 0) void object.text().then((text) => {
-            state.text ??= text;
+          else if (state.encoded === void 0) void object.arrayBuffer().then((buffer) => {
+            const bytes = new Uint8Array(buffer);
+            let raw = "";
+            for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
+            state.encoded ??= btoa(raw);
           }, () => {
           });
         }
@@ -659,19 +784,19 @@ async function captureDownload(page, selector, timeout) {
             }
             chunks.push(buffer);
           }
-          return Buffer.concat(chunks).toString("utf8");
+          return Buffer.concat(chunks);
         })();
         return await bounded(read, Math.max(1, deadline - Date.now()), "capture:download payload timed out");
       }
       const captured = await bounded(page.evaluate((key2) => {
         const data = window[key2];
-        return data && { text: data.text, tooLarge: data.tooLarge };
+        return data && { encoded: data.encoded, tooLarge: data.tooLarge };
       }, key), Math.max(1, deadline - Date.now()), "capture:download payload timed out").catch((error) => {
         if (download) return void 0;
         throw error;
       });
       if (captured?.tooLarge) throw new Error("capture:download exceeds 4 MiB");
-      if (typeof captured?.text === "string") return captured.text;
+      if (typeof captured?.encoded === "string") return Buffer.from(captured.encoded, "base64");
       await new Promise((resolve4) => setTimeout(resolve4, Math.min(50, Math.max(0, deadline - Date.now()))));
     }
     throw new Error("capture:download timed out waiting for a payload");
@@ -727,11 +852,12 @@ function parseCsv(input) {
   return rows;
 }
 function assertCsv(payload, headers, rows) {
-  if (typeof payload !== "string") throw new Error("assert:csv no captured download payload");
+  if (payload === void 0) throw new Error("assert:csv no captured download payload");
+  if (Buffer.isBuffer(payload) && payload.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4]))) throw new Error("assert:csv download is ZIP/XLSX, not CSV");
   if (!Array.isArray(headers) || !headers.length || !headers.every((c) => typeof c === "string") || !Array.isArray(rows) || !rows.every((r) => Array.isArray(r) && r.length === headers.length && r.every((c) => typeof c === "string"))) {
     throw new Error("assert:csv requires string headers and rows matching header width");
   }
-  const actual = parseCsv(payload);
+  const actual = parseCsv(typeof payload === "string" ? payload : payload.toString("utf8"));
   const expected = [headers, ...rows];
   if (actual.length !== expected.length) throw new Error("assert:csv row count mismatch: expected " + (expected.length - 1) + ", got " + Math.max(0, actual.length - 1));
   for (let r = 0; r < expected.length; r++) {
@@ -747,6 +873,192 @@ function assertCsv(payload, headers, rows) {
   }
 }
 
+// xlsx-assert.ts
+var import_saxes = require("saxes");
+var yauzl = __toESM(require("yauzl"));
+var import_node_path = require("node:path");
+var FILE_LIMIT = 4 * 1024 * 1024;
+var XML_LIMIT = 16 * 1024 * 1024;
+var ENTRY_LIMIT = 512;
+var CELL_LIMIT = 1e5;
+var invalid = () => new Error("assert:xlsx invalid or unsupported XLSX (values redacted)");
+function parseXml(input) {
+  const root = { name: "", attrs: {}, children: [], text: "" };
+  const stack = [root];
+  let nodes = 0;
+  const parser = new import_saxes.SaxesParser({ xmlns: false });
+  parser.on("doctype", () => {
+    throw invalid();
+  });
+  parser.on("opentag", (t) => {
+    if (++nodes > 4e5 || stack.length > 64) throw invalid();
+    const node = { name: t.name.split(":").pop(), attrs: { ...t.attributes }, children: [], text: "" };
+    stack.at(-1).children.push(node);
+    stack.push(node);
+  });
+  parser.on("text", (t) => {
+    stack.at(-1).text += t;
+  });
+  parser.on("cdata", (t) => {
+    stack.at(-1).text += t;
+  });
+  parser.on("closetag", () => {
+    stack.pop();
+  });
+  try {
+    parser.write(input.toString("utf8")).close();
+  } catch {
+    throw invalid();
+  }
+  if (root.children.length !== 1) throw invalid();
+  return root.children[0];
+}
+var children = (node, name) => node?.children.filter((n) => n.name === name) || [];
+var child = (node, name) => children(node, name)[0];
+function stringText(node) {
+  return children(node, "t").map((t) => t.text).join("") + children(node, "r").map((r) => child(r, "t")?.text || "").join("");
+}
+function readZip(payload) {
+  if (payload.length > FILE_LIMIT) return Promise.reject(invalid());
+  return new Promise((resolve4, reject) => {
+    yauzl.fromBuffer(payload, { lazyEntries: true, validateEntrySizes: true }, (error, zip) => {
+      if (error || !zip) return reject(invalid());
+      const entries = /* @__PURE__ */ new Map();
+      let total = 0, count = 0;
+      const bad = () => {
+        zip.close();
+        reject(invalid());
+      };
+      zip.on("error", bad);
+      zip.on("end", () => resolve4(entries));
+      zip.on("entry", (entry) => {
+        if (++count > ENTRY_LIMIT || entry.uncompressedSize > XML_LIMIT || (total += entry.uncompressedSize) > XML_LIMIT) return bad();
+        if (!entry.fileName.endsWith(".xml") && !entry.fileName.endsWith(".rels")) {
+          zip.readEntry();
+          return;
+        }
+        if (entries.has(entry.fileName)) return bad();
+        zip.openReadStream(entry, (err, stream) => {
+          if (err || !stream) return bad();
+          const chunks = [];
+          let length = 0;
+          stream.on("error", bad);
+          stream.on("data", (chunk) => {
+            length += chunk.length;
+            if (length > entry.uncompressedSize || length > XML_LIMIT) {
+              stream.destroy();
+              bad();
+            } else chunks.push(Buffer.from(chunk));
+          });
+          stream.on("end", () => {
+            entries.set(entry.fileName, Buffer.concat(chunks));
+            zip.readEntry();
+          });
+        });
+      });
+      zip.readEntry();
+    });
+  });
+}
+function colIndex(ref) {
+  const match = ref.match(/^([A-Z]{1,3})([1-9]\d{0,5})$/);
+  if (!match) throw invalid();
+  let col = 0;
+  for (const c of match[1]) col = col * 26 + c.charCodeAt(0) - 64;
+  const row = Number(match[2]);
+  if (row * col > CELL_LIMIT) throw invalid();
+  return [row - 1, col - 1];
+}
+var normalize = (v) => v === null || v === void 0 ? "" : typeof v === "string" || typeof v === "boolean" || typeof v === "number" && Number.isFinite(v) ? String(v) : (() => {
+  throw invalid();
+})();
+async function assertXlsx(payload, sheet, headers, rows) {
+  if (!payload) throw new Error("assert:xlsx no captured download payload");
+  if (!Array.isArray(headers) || headers.length === 0 || !headers.every((c) => typeof c === "string") || !Array.isArray(rows) || !rows.every((r) => Array.isArray(r) && r.length === headers.length) || (rows.length + 1) * headers.length > CELL_LIMIT || sheet !== void 0 && typeof sheet !== "string")
+    throw new Error("assert:xlsx requires string headers, matching rows and optional sheet name");
+  const expected = [headers, ...rows].map((r) => r.map(normalize));
+  let actual;
+  try {
+    const entries = await readZip(payload);
+    const xml = (name) => {
+      const b = entries.get(name);
+      if (!b) throw invalid();
+      return parseXml(b);
+    };
+    const workbook = xml("xl/workbook.xml"), rels = xml("xl/_rels/workbook.xml.rels");
+    const worksheets = children(child(workbook, "sheets"), "sheet");
+    const selected = sheet === void 0 ? worksheets[0] : worksheets.find((s) => s.attrs.name === sheet);
+    if (!selected) throw new Error("assert:xlsx requested sheet not found");
+    const rel = children(rels, "Relationship").find((r) => r.attrs.Id === selected.attrs["r:id"]);
+    if (!rel || rel.attrs.TargetMode === "External" || !rel.attrs.Type?.endsWith("/worksheet") || !rel.attrs.Target) throw invalid();
+    const target = rel.attrs.Target;
+    const file = target.startsWith("/") ? target.slice(1) : import_node_path.posix.normalize(import_node_path.posix.join("xl", target));
+    if (!file.startsWith("xl/") || !file.endsWith(".xml")) throw invalid();
+    const shared = entries.has("xl/sharedStrings.xml") ? children(xml("xl/sharedStrings.xml"), "si").map(stringText) : [];
+    const cells = /* @__PURE__ */ new Map();
+    let nr = 0, nc = 0;
+    for (const row of children(child(xml(file), "sheetData"), "row")) {
+      for (const cell of children(row, "c")) {
+        const [r, c] = colIndex(cell.attrs.r);
+        if (cells.has(r + ":" + c) || cells.size >= CELL_LIMIT) throw invalid();
+        const val = child(cell, "v")?.text ?? "";
+        let value = val;
+        if (cell.attrs.t === "s") {
+          if (!/^\d+$/.test(val) || Number(val) >= shared.length) throw invalid();
+          value = shared[Number(val)];
+        } else if (cell.attrs.t === "inlineStr") {
+          const inline = child(cell, "is");
+          value = inline ? stringText(inline) : "";
+        } else if (cell.attrs.t === "b") {
+          if (val !== "0" && val !== "1") throw invalid();
+          value = val === "1" ? "true" : "false";
+        } else if (cell.attrs.t === "e") throw invalid();
+        if (value !== "") {
+          nr = Math.max(nr, r + 1);
+          nc = Math.max(nc, c + 1);
+        }
+        cells.set(r + ":" + c, value);
+      }
+    }
+    if (nr * nc > CELL_LIMIT) throw invalid();
+    actual = Array.from({ length: nr }, (_, r) => Array.from({ length: nc }, (_2, c) => cells.get(r + ":" + c) ?? ""));
+  } catch (e) {
+    if (e instanceof Error && e.message === "assert:xlsx requested sheet not found") throw e;
+    throw invalid();
+  }
+  for (let r = 0; r < Math.max(actual.length, expected.length); r++) {
+    if (r >= actual.length || r >= expected.length) throw new Error("assert:xlsx row mismatch at row " + r + " (zero-based)");
+    for (let c = 0; c < Math.max(actual[r].length, expected[r].length); c++) {
+      if (c >= expected[r].length || (actual[r][c] ?? "") !== expected[r][c]) throw new Error("assert:xlsx mismatch at row " + r + ", column " + c + " (zero-based; values redacted)");
+    }
+  }
+}
+
+// http-options.ts
+function requestRedirect(value) {
+  if (value === void 0 || value === "follow") return "follow";
+  if (value === "manual") return "manual";
+  throw new Error("http:request redirect must be follow or manual");
+}
+function statusRange(expected, minValue, maxValue) {
+  let min, max;
+  if (minValue !== void 0 || maxValue !== void 0 || expected === void 0) {
+    min = Number(minValue ?? 200);
+    max = Number(maxValue ?? 299);
+  } else {
+    const parts = typeof expected === "string" ? expected.match(/^\s*(\d{3})\s*-\s*(\d{3})\s*$/) : null;
+    if (!parts) throw new Error("status:range expected must be a range such as 401-403");
+    min = Number(parts[1]);
+    max = Number(parts[2]);
+  }
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 100 || max > 599 || min > max)
+    throw new Error("status:range invalid status bounds");
+  return [min, max];
+}
+function safeLocationEvidence(value) {
+  return value ? "[REDACTED]" : "";
+}
+
 // packages/security/src/page-script-policy.ts
 function assertPageScriptAllowed(enabled, script, action = "eval") {
   if (!enabled) {
@@ -759,7 +1071,7 @@ function assertPageScriptAllowed(enabled, script, action = "eval") {
 var import_node_crypto2 = require("node:crypto");
 var import_node_net = require("node:net");
 var import_node_fs = require("node:fs");
-var import_node_path = require("node:path");
+var import_node_path2 = require("node:path");
 var import_aws_ssl_profiles = __toESM(require("aws-ssl-profiles"));
 var MysqlConfigError = class extends Error {
   exitCode = 2;
@@ -882,7 +1194,7 @@ function resolveCa(access) {
     throw new MysqlConfigError("Invalid MySQL TLS CA source");
   }
   try {
-    const file = (0, import_node_path.resolve)(access.projectRoot || process.cwd(), access.tlsCa);
+    const file = (0, import_node_path2.resolve)(access.projectRoot || process.cwd(), access.tlsCa);
     const info2 = (0, import_node_fs.statSync)(file);
     if (!info2.isFile() || info2.size > 262144 || info2.size === 0) throw new Error();
     return { source: "file", ca: parseMysqlTrustedCa((0, import_node_fs.readFileSync)(file, "utf8")) };
@@ -1048,13 +1360,13 @@ async function runMysqlReadOnlyQuery(connectionSecret, sql, params, access = {})
 
 // packages/database/src/manager.ts
 var fs = __toESM(require("fs"));
-var path = __toESM(require("path"));
+var path2 = __toESM(require("path"));
 var import_better_sqlite3 = __toESM(require("better-sqlite3"));
 var import_crypto = require("crypto");
 var import_node_util = require("node:util");
 var HOME_DIR = process.env.HOME || process.env.USERPROFILE || ".";
-var DATA_PATH = path.join(HOME_DIR, ".ghostrun");
-var DEFAULT_DB_PATH = path.join(DATA_PATH, "data", "ghostrun.db");
+var DATA_PATH = path2.join(HOME_DIR, ".ghostrun");
+var DEFAULT_DB_PATH = path2.join(DATA_PATH, "data", "ghostrun.db");
 var AmbiguousFlowError = class extends Error {
 };
 var DatabaseManager = class _DatabaseManager {
@@ -1067,9 +1379,9 @@ var DatabaseManager = class _DatabaseManager {
   }
   constructor(options = {}) {
     const dbPath = options.dbPath || DEFAULT_DB_PATH;
-    this.screenshotsBase = options.screenshotsPath || path.join(DATA_PATH, "screenshots");
-    this.sessionsBase = options.sessionsPath || path.join(DATA_PATH, "sessions");
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    this.screenshotsBase = options.screenshotsPath || path2.join(DATA_PATH, "screenshots");
+    this.sessionsBase = options.sessionsPath || path2.join(DATA_PATH, "sessions");
+    fs.mkdirSync(path2.dirname(dbPath), { recursive: true });
     fs.mkdirSync(this.screenshotsBase, { recursive: true });
     fs.mkdirSync(this.sessionsBase, { recursive: true });
     this.db = new import_better_sqlite3.default(dbPath);
@@ -1466,7 +1778,7 @@ var DatabaseManager = class _DatabaseManager {
     };
   }
   getScreenshotsPath(runId) {
-    const dir = path.join(this.screenshotsBase, runId);
+    const dir = path2.join(this.screenshotsBase, runId);
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
@@ -1556,7 +1868,9 @@ var DatabaseManager = class _DatabaseManager {
       id TEXT PRIMARY KEY, flow_id TEXT NOT NULL, snapshot TEXT NOT NULL,
       replaced_at TEXT NOT NULL,
       FOREIGN KEY (flow_id) REFERENCES flows(id) ON DELETE CASCADE
-    )`
+    )`,
+    // v10: optional per-entry suite profile (existing entries retain suite default).
+    "ALTER TABLE suite_flows ADD COLUMN profile_name TEXT"
     // --- add new migrations below this line ---
   ];
   // Number of migrations that existed before we introduced versioning.
@@ -1604,19 +1918,26 @@ var DatabaseManager = class _DatabaseManager {
   listSuites() {
     return this.db.prepare("SELECT * FROM suites ORDER BY created_at DESC").all().map((r) => ({ id: r.id, name: r.name, description: r.description, createdAt: new Date(r.created_at) }));
   }
+  importSuite(data, entries) {
+    return this.db.transaction(() => {
+      const suite = this.createSuite(data);
+      for (const entry of entries) this.addFlowToSuite(suite.id, entry.flowId, entry.profileName);
+      return suite;
+    })();
+  }
   deleteSuite(id) {
     return this.db.prepare("DELETE FROM suites WHERE id = ?").run(id).changes > 0;
   }
-  addFlowToSuite(suiteId, flowId) {
+  addFlowToSuite(suiteId, flowId, profileName) {
     const count = this.db.prepare("SELECT COUNT(*) as c FROM suite_flows WHERE suite_id = ?").get(suiteId).c;
     const id = (0, import_crypto.randomUUID)();
-    this.db.prepare(`INSERT INTO suite_flows (id, suite_id, flow_id, order_index) VALUES (?, ?, ?, ?)`).run(id, suiteId, flowId, count);
+    this.db.prepare(`INSERT INTO suite_flows (id, suite_id, flow_id, order_index, profile_name) VALUES (?, ?, ?, ?, ?)`).run(id, suiteId, flowId, count, profileName ?? null);
   }
   removeFlowFromSuite(suiteId, flowId) {
     this.db.prepare("DELETE FROM suite_flows WHERE suite_id = ? AND flow_id = ?").run(suiteId, flowId);
   }
   getSuiteFlows(suiteId) {
-    return this.db.prepare("SELECT sf.*, f.name as flow_name FROM suite_flows sf JOIN flows f ON sf.flow_id = f.id WHERE sf.suite_id = ? ORDER BY sf.order_index").all(suiteId).map((r) => ({ id: r.id, suiteId: r.suite_id, flowId: r.flow_id, flowName: r.flow_name, orderIndex: r.order_index }));
+    return this.db.prepare("SELECT sf.*, f.name as flow_name FROM suite_flows sf JOIN flows f ON sf.flow_id = f.id WHERE sf.suite_id = ? ORDER BY sf.order_index").all(suiteId).map((r) => ({ id: r.id, suiteId: r.suite_id, flowId: r.flow_id, flowName: r.flow_name, orderIndex: r.order_index, profileName: r.profile_name }));
   }
   // ---- Baselines ----
   setBaseline(flowId, stepNumber, screenshotPath) {
@@ -2129,39 +2450,39 @@ footer.report-footer{margin-top:32px;padding-top:16px;border-top:1px solid #2126
 
 // project-scope.ts
 var fs2 = __toESM(require("fs"));
-var path2 = __toESM(require("path"));
+var path3 = __toESM(require("path"));
 var import_crypto3 = require("crypto");
 var activePaths = null;
 function resolveProjectRoot(startDir = process.cwd()) {
-  let dir = path2.resolve(startDir);
+  let dir = path3.resolve(startDir);
   while (true) {
-    const config = path2.join(dir, ".ghostrun", "config.json");
+    const config = path3.join(dir, ".ghostrun", "config.json");
     if (fs2.existsSync(config)) return dir;
-    const parent = path2.dirname(dir);
+    const parent = path3.dirname(dir);
     if (parent === dir) return null;
     dir = parent;
   }
 }
 function buildProjectPaths(root) {
-  const ghostrunPath = path2.join(root, ".ghostrun");
+  const ghostrunPath = path3.join(root, ".ghostrun");
   return {
     root,
     ghostrunPath,
-    configPath: path2.join(ghostrunPath, "config.json"),
-    projectJsonPath: path2.join(ghostrunPath, "project.json"),
-    dbPath: path2.join(ghostrunPath, "data", "ghostrun.db"),
-    screenshotsPath: path2.join(ghostrunPath, "screenshots"),
-    sessionsPath: path2.join(ghostrunPath, "sessions"),
-    flowsBrowser: path2.join(ghostrunPath, "flows", "browser"),
-    flowsApi: path2.join(ghostrunPath, "flows", "api"),
-    flowsGenerated: path2.join(ghostrunPath, "flows", "generated"),
-    fixturesSql: path2.join(ghostrunPath, "fixtures", "sql"),
-    servicesPath: path2.join(ghostrunPath, "services"),
-    webhooksPath: path2.join(ghostrunPath, "services", "webhooks")
+    configPath: path3.join(ghostrunPath, "config.json"),
+    projectJsonPath: path3.join(ghostrunPath, "project.json"),
+    dbPath: path3.join(ghostrunPath, "data", "ghostrun.db"),
+    screenshotsPath: path3.join(ghostrunPath, "screenshots"),
+    sessionsPath: path3.join(ghostrunPath, "sessions"),
+    flowsBrowser: path3.join(ghostrunPath, "flows", "browser"),
+    flowsApi: path3.join(ghostrunPath, "flows", "api"),
+    flowsGenerated: path3.join(ghostrunPath, "flows", "generated"),
+    fixturesSql: path3.join(ghostrunPath, "fixtures", "sql"),
+    servicesPath: path3.join(ghostrunPath, "services"),
+    webhooksPath: path3.join(ghostrunPath, "services", "webhooks")
   };
 }
 function initProjectContext(startDir = process.cwd()) {
-  const root = resolveProjectRoot(startDir) || path2.resolve(startDir);
+  const root = resolveProjectRoot(startDir) || path3.resolve(startDir);
   activePaths = buildProjectPaths(root);
   return activePaths;
 }
@@ -2172,7 +2493,7 @@ function getProjectPaths() {
 function ensureProjectDirs(paths = getProjectPaths()) {
   const dirs = [
     paths.ghostrunPath,
-    path2.dirname(paths.dbPath),
+    path3.dirname(paths.dbPath),
     paths.screenshotsPath,
     paths.sessionsPath,
     paths.flowsBrowser,
@@ -2181,13 +2502,13 @@ function ensureProjectDirs(paths = getProjectPaths()) {
     paths.fixturesSql,
     paths.servicesPath,
     paths.webhooksPath,
-    path2.join(paths.ghostrunPath, "profiles"),
-    path2.join(paths.ghostrunPath, "proposals", "repairs"),
-    path2.join(paths.ghostrunPath, "runs"),
-    path2.join(paths.ghostrunPath, "reports"),
-    path2.join(paths.ghostrunPath, "auth", "storage-state"),
-    path2.join(paths.ghostrunPath, "auth", "secrets"),
-    path2.join(paths.ghostrunPath, "ai", "sessions")
+    path3.join(paths.ghostrunPath, "profiles"),
+    path3.join(paths.ghostrunPath, "proposals", "repairs"),
+    path3.join(paths.ghostrunPath, "runs"),
+    path3.join(paths.ghostrunPath, "reports"),
+    path3.join(paths.ghostrunPath, "auth", "storage-state"),
+    path3.join(paths.ghostrunPath, "auth", "secrets"),
+    path3.join(paths.ghostrunPath, "ai", "sessions")
   ];
   for (const d of dirs) fs2.mkdirSync(d, { recursive: true });
 }
@@ -2199,7 +2520,7 @@ function ensureProjectJson(projectName) {
     paths.projectJsonPath,
     JSON.stringify({
       id,
-      name: projectName || path2.basename(paths.root),
+      name: projectName || path3.basename(paths.root),
       root: paths.root,
       createdAt: (/* @__PURE__ */ new Date()).toISOString(),
       schemaVersion: "1"
@@ -2212,7 +2533,7 @@ function flowSlug(name) {
 function flowFilePath(flow, kind = "browser") {
   const paths = getProjectPaths();
   const dir = kind === "api" ? paths.flowsApi : kind === "generated" ? paths.flowsGenerated : paths.flowsBrowser;
-  return path2.join(dir, `${flowSlug(flow.name)}-${flow.id.slice(0, 8)}.flow.json`);
+  return path3.join(dir, `${flowSlug(flow.name)}-${flow.id.slice(0, 8)}.flow.json`);
 }
 function readFlowPayload(filePath) {
   try {
@@ -2255,7 +2576,7 @@ function writeFlowFile(flow, adoptLegacy = false) {
   let filePath = matching[0] || flowFilePath({ id: flow.id, name: flow.name, createdBy: flow.createdBy }, kind);
   if (!matching.length && fs2.existsSync(filePath)) {
     if (!readFlowPayload(filePath)?.flow.id) throw new Error(`Unrecognized existing flow file: ${filePath}`);
-    filePath = path2.join(path2.dirname(filePath), `${flowSlug(flow.name)}-${flow.id}.flow.json`);
+    filePath = path3.join(path3.dirname(filePath), `${flowSlug(flow.name)}-${flow.id}.flow.json`);
     if (fs2.existsSync(filePath)) throw new Error(`Flow file already exists: ${filePath}`);
   }
   const payload = {
@@ -2280,7 +2601,7 @@ function deleteFlowFile(flowId, flowName) {
     if (!fs2.existsSync(dir)) continue;
     for (const f of fs2.readdirSync(dir)) {
       if (f.includes(flowId.slice(0, 8))) {
-        fs2.unlinkSync(path2.join(dir, f));
+        fs2.unlinkSync(path3.join(dir, f));
       }
     }
   }
@@ -2290,7 +2611,7 @@ function listFlowFiles() {
   const out = [];
   for (const dir of [paths.flowsBrowser, paths.flowsApi, paths.flowsGenerated]) {
     if (!fs2.existsSync(dir)) continue;
-    out.push(...fs2.readdirSync(dir).filter((f) => f.endsWith(".flow.json")).map((f) => path2.join(dir, f)));
+    out.push(...fs2.readdirSync(dir).filter((f) => f.endsWith(".flow.json")).map((f) => path3.join(dir, f)));
   }
   return out;
 }
@@ -2369,7 +2690,7 @@ function syncFlowsFromDisk(create, findById, findExactNames, update) {
 function copyDevServicesTemplate() {
   const paths = getProjectPaths();
   ensureProjectDirs(paths);
-  const dest = path2.join(paths.servicesPath, "dev.compose.yml");
+  const dest = path3.join(paths.servicesPath, "dev.compose.yml");
   if (fs2.existsSync(dest)) return dest;
   const content = `# GhostRun Service Bridge \u2014 optional local Mailpit, Redis, Postgres
 # All services are optional. Most SaaS QA uses profile auth + shared credentials instead.
@@ -2404,7 +2725,7 @@ services:
 }
 function updateProjectGitignore() {
   const paths = getProjectPaths();
-  const gitignorePath = path2.join(paths.ghostrunPath, ".gitignore");
+  const gitignorePath = path3.join(paths.ghostrunPath, ".gitignore");
   const lines = [
     "runs/",
     "reports/",
@@ -2543,7 +2864,7 @@ function secretNamesForAccount(accountId) {
 
 // service-bridge.ts
 var fs3 = __toESM(require("fs"));
-var path3 = __toESM(require("path"));
+var path4 = __toESM(require("path"));
 var http = __toESM(require("http"));
 var crypto2 = __toESM(require("crypto"));
 function resolveDbService(services, requested) {
@@ -2650,10 +2971,10 @@ function webhookStoreDir() {
 }
 function listWebhookCaptures(limit = 20) {
   const dir = webhookStoreDir();
-  return fs3.readdirSync(dir).filter((f) => f.endsWith(".json")).sort().reverse().slice(0, limit).map((f) => JSON.parse(fs3.readFileSync(path3.join(dir, f), "utf8")));
+  return fs3.readdirSync(dir).filter((f) => f.endsWith(".json")).sort().reverse().slice(0, limit).map((f) => JSON.parse(fs3.readFileSync(path4.join(dir, f), "utf8")));
 }
 function saveWebhookCapture(capture) {
-  const file = path3.join(webhookStoreDir(), `${capture.receivedAt.replace(/[:.]/g, "-")}-${capture.id.slice(0, 8)}.json`);
+  const file = path4.join(webhookStoreDir(), `${capture.receivedAt.replace(/[:.]/g, "-")}-${capture.id.slice(0, 8)}.json`);
   fs3.writeFileSync(file, JSON.stringify(capture, null, 2));
 }
 function matchWebhookCapture(captures, pathPattern) {
@@ -2931,17 +3252,17 @@ function resolveWebhookCapture(captures, opts) {
 
 // ghostrun.ts
 var HOME_DIR2 = process.env.HOME || process.env.USERPROFILE || ".";
-var DATA_PATH2 = path4.join(HOME_DIR2, ".ghostrun");
-var GLOBAL_CONFIG_PATH = path4.join(DATA_PATH2, "config.json");
-var SCRAPES_PATH = path4.join(DATA_PATH2, "scrapes");
+var DATA_PATH2 = path5.join(HOME_DIR2, ".ghostrun");
+var GLOBAL_CONFIG_PATH = path5.join(DATA_PATH2, "config.json");
+var SCRAPES_PATH = path5.join(DATA_PATH2, "scrapes");
 function refreshProjectConstants() {
   const p = getProjectPaths();
   PROJECT_GHOSTRUN_PATH = p.ghostrunPath;
   PROJECT_CONFIG_PATH = p.configPath;
   return { ghostrunPath: p.ghostrunPath, configPath: p.configPath };
 }
-var PROJECT_GHOSTRUN_PATH = path4.join(process.cwd(), ".ghostrun");
-var PROJECT_CONFIG_PATH = path4.join(PROJECT_GHOSTRUN_PATH, "config.json");
+var PROJECT_GHOSTRUN_PATH = path5.join(process.cwd(), ".ghostrun");
+var PROJECT_CONFIG_PATH = path5.join(PROJECT_GHOSTRUN_PATH, "config.json");
 var EVIDENCE_SCHEMA_VERSION = "1.3";
 var LEGACY_COMMAND_MAP = {
   "repair:list": "ghostrun repair list",
@@ -2973,7 +3294,7 @@ function rejectLegacyCommand(cmd2) {
   process.exit(1);
 }
 function getSchedulerPidPath() {
-  return path4.join(PROJECT_GHOSTRUN_PATH, "scheduler.pid");
+  return path5.join(PROJECT_GHOSTRUN_PATH, "scheduler.pid");
 }
 function isProcessRunning(pid) {
   try {
@@ -2986,7 +3307,7 @@ function isProcessRunning(pid) {
 function defaultConfig() {
   return {
     project: {
-      name: path4.basename(process.cwd()),
+      name: path5.basename(process.cwd()),
       workspaceVersion: "1"
     },
     interactionMode: "assist",
@@ -3065,7 +3386,7 @@ function readConfig() {
 }
 function writeConfig(config, scope = "project") {
   const configPath = scope === "global" ? GLOBAL_CONFIG_PATH : PROJECT_CONFIG_PATH;
-  fs4.mkdirSync(path4.dirname(configPath), { recursive: true });
+  fs4.mkdirSync(path5.dirname(configPath), { recursive: true });
   fs4.writeFileSync(configPath, JSON.stringify(config, null, 2));
 }
 function ensureProjectWorkspace() {
@@ -3077,7 +3398,7 @@ function ensureProjectWorkspace() {
   updateProjectGitignore();
   ensureProjectJson(readConfig().project?.name);
   if (!fs4.existsSync(PROJECT_CONFIG_PATH)) writeConfig(defaultConfig(), "project");
-  const secretsReadme = path4.join(PROJECT_GHOSTRUN_PATH, "auth", "secrets", "README.txt");
+  const secretsReadme = path5.join(PROJECT_GHOSTRUN_PATH, "auth", "secrets", "README.txt");
   if (!fs4.existsSync(secretsReadme)) {
     fs4.writeFileSync(secretsReadme, [
       "Store local secret files here (gitignored).",
@@ -3103,15 +3424,15 @@ function recordAiSession(entry) {
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     ...entry
   };
-  const filePath = path4.join(PROJECT_GHOSTRUN_PATH, "ai", "sessions", `${record.timestamp.replace(/[:.]/g, "-")}-${record.id.slice(0, 8)}.json`);
+  const filePath = path5.join(PROJECT_GHOSTRUN_PATH, "ai", "sessions", `${record.timestamp.replace(/[:.]/g, "-")}-${record.id.slice(0, 8)}.json`);
   fs4.writeFileSync(filePath, JSON.stringify(record, null, 2));
 }
 function listAiSessions(limit = 50) {
-  const dir = path4.join(PROJECT_GHOSTRUN_PATH, "ai", "sessions");
+  const dir = path5.join(PROJECT_GHOSTRUN_PATH, "ai", "sessions");
   if (!fs4.existsSync(dir)) return [];
   return fs4.readdirSync(dir).filter((f) => f.endsWith(".json")).sort().reverse().slice(0, limit).map((f) => {
     try {
-      return JSON.parse(fs4.readFileSync(path4.join(dir, f), "utf8"));
+      return JSON.parse(fs4.readFileSync(path5.join(dir, f), "utf8"));
     } catch {
       return null;
     }
@@ -3143,17 +3464,17 @@ function aggregateAiUsage() {
 }
 function getProfilesDir() {
   ensureProjectWorkspace();
-  return path4.join(PROJECT_GHOSTRUN_PATH, "profiles");
+  return path5.join(PROJECT_GHOSTRUN_PATH, "profiles");
 }
 function profilePath(name) {
-  return path4.join(getProfilesDir(), `${name}.json`);
+  return path5.join(getProfilesDir(), `${name}.json`);
 }
 function listProfiles() {
   const dir = getProfilesDir();
   if (!fs4.existsSync(dir)) return [];
   return fs4.readdirSync(dir).filter((f) => f.endsWith(".json")).sort().map((f) => {
     try {
-      return JSON.parse(fs4.readFileSync(path4.join(dir, f), "utf8"));
+      return JSON.parse(fs4.readFileSync(path5.join(dir, f), "utf8"));
     } catch {
       return null;
     }
@@ -3188,16 +3509,16 @@ function getSelectedProfile(argv = process.argv.slice(2)) {
 }
 function getProjectSecretsDir() {
   ensureProjectWorkspace();
-  const dir = path4.join(PROJECT_GHOSTRUN_PATH, "auth", "secrets");
+  const dir = path5.join(PROJECT_GHOSTRUN_PATH, "auth", "secrets");
   fs4.mkdirSync(dir, { recursive: true });
   return dir;
 }
 function sessionFilePath(name) {
-  return path4.join(DATA_PATH2, "sessions", `${name}.json`);
+  return path5.join(DATA_PATH2, "sessions", `${name}.json`);
 }
 function getProjectStorageStateDir() {
   ensureProjectWorkspace();
-  const dir = path4.join(PROJECT_GHOSTRUN_PATH, "auth", "storage-state");
+  const dir = path5.join(PROJECT_GHOSTRUN_PATH, "auth", "storage-state");
   fs4.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -3300,7 +3621,7 @@ function buildAuthorContext(profileName) {
     const recentScrapes = fs4.readdirSync(scrapesDir).filter((f) => f.endsWith(".json")).sort().reverse().slice(0, 2);
     for (const file of recentScrapes) {
       try {
-        const scrape = JSON.parse(fs4.readFileSync(path4.join(scrapesDir, file), "utf8"));
+        const scrape = JSON.parse(fs4.readFileSync(path5.join(scrapesDir, file), "utf8"));
         const page = scrape.pages?.[0];
         if (page?.forms?.length) {
           hints.push(`Recent form selectors on ${page.url}: ${page.forms[0].fields.slice(0, 4).map((f) => f.selector).join(", ")}`);
@@ -3415,8 +3736,8 @@ async function resolveSecretValue(ref) {
     if (process.env[key]) return process.env[key];
   }
   const fileCandidates = [
-    path4.join(getProjectSecretsDir(), ref),
-    path4.join(getProjectSecretsDir(), `${ref}.txt`)
+    path5.join(getProjectSecretsDir(), ref),
+    path5.join(getProjectSecretsDir(), `${ref}.txt`)
   ];
   for (const filePath of fileCandidates) {
     if (!fs4.existsSync(filePath)) continue;
@@ -3435,12 +3756,12 @@ async function resolveSecretValue(ref) {
 function resolveStorageStatePath(profile) {
   const raw = profile.auth?.storageState?.trim();
   if (!raw) {
-    const fallback = path4.join(getProjectStorageStateDir(), `${profile.name}.json`);
+    const fallback = path5.join(getProjectStorageStateDir(), `${profile.name}.json`);
     return fs4.existsSync(fallback) ? fallback : void 0;
   }
-  const filePath = path4.isAbsolute(raw) ? raw : path4.join(process.cwd(), raw);
+  const filePath = path5.isAbsolute(raw) ? raw : path5.join(process.cwd(), raw);
   if (fs4.existsSync(filePath)) return filePath;
-  const projectPath = path4.join(getProjectStorageStateDir(), raw.endsWith(".json") ? raw : `${raw}.json`);
+  const projectPath = path5.join(getProjectStorageStateDir(), raw.endsWith(".json") ? raw : `${raw}.json`);
   return fs4.existsSync(projectPath) ? projectPath : void 0;
 }
 async function resolveProfileAuth(profile, runVars, flowId, opts) {
@@ -3467,7 +3788,7 @@ async function resolveProfileAuth(profile, runVars, flowId, opts) {
       }
       return {
         strategy: "storage-state",
-        summary: accountId ? `storage-state:${path4.basename(storageStatePath)} (${accountId})` : `storage-state:${path4.basename(storageStatePath)}`,
+        summary: accountId ? `storage-state:${path5.basename(storageStatePath)} (${accountId})` : `storage-state:${path5.basename(storageStatePath)}`,
         browserContextOptions: { storageState: storageStatePath },
         injectedVars
       };
@@ -3525,22 +3846,28 @@ async function resolveProfileAuth(profile, runVars, flowId, opts) {
       if (passKey && !runVars[passKey]) {
         injectedVars[passKey] = password;
       }
-      const sessionLoadName = `profile-auth-${flowId.slice(0, 8)}-${shortHash(`${profile.name}:${accountId || "default"}:${Date.now()}`)}`;
-      const authRun = await executeFlow(loginFlow, { ...runVars, ...injectedVars }, {
-        visible: opts?.visible,
-        quiet: true,
-        ci: opts?.ci,
-        allowAiSummary: false,
-        sessionSave: sessionLoadName,
-        skipProfileAuth: true
-      });
-      if (!authRun.passed) {
-        throw new Error(`Profile login flow failed${accountId ? ` (${accountId})` : ""}: ${authRun.error || "authentication run failed"}`);
+      const login = db.resolveFlow(loginFlow);
+      if (!login) throw new Error("Profile login flow not found");
+      const directLogin = opts?.skipBootstrap || login.id === flowId;
+      let state;
+      if (!directLogin) {
+        const authRun = await executeFlow(login.id, { ...runVars, ...injectedVars }, {
+          visible: opts?.visible,
+          quiet: true,
+          ci: opts?.ci,
+          allowAiSummary: false,
+          skipProfileAuth: true,
+          profileOverride: profile,
+          captureAuthState: (value) => {
+            state = value;
+          }
+        });
+        if (!authRun.passed || !state) throw new Error("Profile login flow failed");
       }
       return {
         strategy: "form",
-        summary: accountId ? `form:${loginFlow} (${accountId})` : `form:${loginFlow}`,
-        sessionLoadName,
+        summary: "form login",
+        browserContextOptions: state ? { storageState: state } : void 0,
         injectedVars
       };
     }
@@ -3561,22 +3888,28 @@ async function resolveProfileAuth(profile, runVars, flowId, opts) {
         injectedVars.testPhone = resolvedUsername;
         injectedVars.accountPhone = resolvedUsername;
       }
-      const sessionLoadName = `profile-auth-${flowId.slice(0, 8)}-${shortHash(`${profile.name}:${accountId || "default"}:otp:${Date.now()}`)}`;
-      const authRun = await executeFlow(loginFlow, { ...runVars, ...injectedVars }, {
-        visible: opts?.visible,
-        quiet: true,
-        ci: opts?.ci,
-        allowAiSummary: false,
-        sessionSave: sessionLoadName,
-        skipProfileAuth: true
-      });
-      if (!authRun.passed) {
-        throw new Error(`Profile OTP login flow failed${accountId ? ` (${accountId})` : ""}: ${authRun.error || "authentication run failed"}`);
+      const login = db.resolveFlow(loginFlow);
+      if (!login) throw new Error("Profile login flow not found");
+      const directLogin = opts?.skipBootstrap || login.id === flowId;
+      let state;
+      if (!directLogin) {
+        const authRun = await executeFlow(login.id, { ...runVars, ...injectedVars }, {
+          visible: opts?.visible,
+          quiet: true,
+          ci: opts?.ci,
+          allowAiSummary: false,
+          skipProfileAuth: true,
+          profileOverride: profile,
+          captureAuthState: (value) => {
+            state = value;
+          }
+        });
+        if (!authRun.passed || !state) throw new Error("Profile login flow failed");
       }
       return {
         strategy: "otp-bypass",
-        summary: accountId ? `otp-bypass:${loginFlow} (${accountId})` : `otp-bypass:${loginFlow}`,
-        sessionLoadName,
+        summary: "otp-bypass login",
+        browserContextOptions: state ? { storageState: state } : void 0,
         injectedVars
       };
     }
@@ -3586,10 +3919,10 @@ async function resolveProfileAuth(profile, runVars, flowId, opts) {
 }
 function getRepairProposalsDir() {
   ensureProjectWorkspace();
-  return path4.join(PROJECT_GHOSTRUN_PATH, "proposals", "repairs");
+  return path5.join(PROJECT_GHOSTRUN_PATH, "proposals", "repairs");
 }
 function writeRepairProposal(proposal) {
-  const filePath = path4.join(getRepairProposalsDir(), `${proposal.createdAt.replace(/[:.]/g, "-")}-${proposal.id.slice(0, 8)}.json`);
+  const filePath = path5.join(getRepairProposalsDir(), `${proposal.createdAt.replace(/[:.]/g, "-")}-${proposal.id.slice(0, 8)}.json`);
   fs4.writeFileSync(filePath, JSON.stringify(proposal, null, 2));
 }
 function countRepairProposalsForRun(runId) {
@@ -3616,7 +3949,7 @@ function listRepairProposals(limit = 50) {
   if (!fs4.existsSync(dir)) return [];
   return fs4.readdirSync(dir).filter((f) => f.endsWith(".json")).sort().reverse().slice(0, limit).map((f) => {
     try {
-      return JSON.parse(fs4.readFileSync(path4.join(dir, f), "utf8"));
+      return JSON.parse(fs4.readFileSync(path5.join(dir, f), "utf8"));
     } catch {
       return null;
     }
@@ -3626,7 +3959,7 @@ function findRepairProposal(id) {
   const dir = getRepairProposalsDir();
   if (!fs4.existsSync(dir)) return null;
   for (const file of fs4.readdirSync(dir).filter((f) => f.endsWith(".json")).sort().reverse()) {
-    const filePath = path4.join(dir, file);
+    const filePath = path5.join(dir, file);
     try {
       const proposal = JSON.parse(fs4.readFileSync(filePath, "utf8"));
       if (proposal.id.startsWith(id)) return { proposal, filePath };
@@ -3648,11 +3981,11 @@ function updateRepairProposal(id, updates) {
 }
 function getImproveReportsDir() {
   ensureProjectWorkspace();
-  return path4.join(PROJECT_GHOSTRUN_PATH, "reports", "improve");
+  return path5.join(PROJECT_GHOSTRUN_PATH, "reports", "improve");
 }
 function saveImproveReport(report) {
   fs4.mkdirSync(getImproveReportsDir(), { recursive: true });
-  const filePath = path4.join(getImproveReportsDir(), `${report.createdAt.replace(/[:.]/g, "-")}-${report.id.slice(0, 8)}.json`);
+  const filePath = path5.join(getImproveReportsDir(), `${report.createdAt.replace(/[:.]/g, "-")}-${report.id.slice(0, 8)}.json`);
   fs4.writeFileSync(filePath, JSON.stringify(report, null, 2));
   return filePath;
 }
@@ -3699,8 +4032,8 @@ function safeEvidence(text, ctx) {
   ctx?.redactor?.rememberVariables(ctx.variables, 4);
   return sanitizePII(ctx?.redactor?.mask(text) ?? text);
 }
-function getJsonPath2(obj, path5) {
-  const parts = path5.replace(/^\$\.?/, "").split(/\.|\[(\d+)\]/).filter((p) => p !== void 0 && p !== "");
+function getJsonPath2(obj, path6) {
+  const parts = path6.replace(/^\$\.?/, "").split(/\.|\[(\d+)\]/).filter((p) => p !== void 0 && p !== "");
   let cur = obj;
   for (const part of parts) {
     if (cur === null || cur === void 0) return void 0;
@@ -3754,7 +4087,7 @@ async function executeHttpRequest(node, ctx, runId, stepNumber) {
   const start = Date.now();
   let response;
   try {
-    response = await fetch(url, { method, headers, body });
+    response = await fetch(url, { method, headers, body, redirect: requestRedirect(node.redirect) });
   } catch (e) {
     db.saveApiResponse({ runId, stepNumber, method, url: safeEvidence(url, ctx), errorMessage: safeEvidence(String(e), ctx) });
     throw new Error(`HTTP request failed: ${e}`);
@@ -3765,28 +4098,28 @@ async function executeHttpRequest(node, ctx, runId, stepNumber) {
     responseHeaders[k] = v;
   });
   let bodyText = "";
-  let bodyJson = null;
+  let bodyJson2 = null;
   try {
     bodyText = await response.text();
   } catch {
   }
   try {
-    bodyJson = JSON.parse(bodyText);
+    bodyJson2 = JSON.parse(bodyText);
   } catch {
   }
   ctx.lastResponse = {
     status: response.status,
     headers: responseHeaders,
-    body: bodyJson ?? bodyText,
+    body: bodyJson2 ?? bodyText,
     bodyText,
     responseTimeMs,
     url,
     method
   };
-  ctx.redactor?.rememberSensitiveFields(bodyJson);
+  ctx.redactor?.rememberSensitiveFields(bodyJson2);
   const secretExtract = node.extract;
-  if (secretExtract && bodyJson) for (const [name, jsonPath] of Object.entries(secretExtract)) {
-    if (isSensitiveVariable(name)) ctx.redactor?.remember(getJsonPath2(bodyJson, jsonPath));
+  if (secretExtract && bodyJson2) for (const [name, jsonPath] of Object.entries(secretExtract)) {
+    if (isSensitiveVariable(name)) ctx.redactor?.remember(getJsonPath2(bodyJson2, jsonPath));
   }
   const sanitizedResponseHeaders = Object.fromEntries(
     Object.entries(responseHeaders).map(([key, value]) => {
@@ -3794,7 +4127,7 @@ async function executeHttpRequest(node, ctx, runId, stepNumber) {
       if (isSensitiveVariable(lowerKey)) {
         return [key, "[REDACTED]"];
       }
-      return [key, safeEvidence(value, ctx)];
+      return [key, safeEvidence(lowerKey === "location" ? safeLocationEvidence(value) : value, ctx)];
     })
   );
   db.saveApiResponse({
@@ -3808,9 +4141,9 @@ async function executeHttpRequest(node, ctx, runId, stepNumber) {
     responseBody: safeEvidence(bodyText, ctx).slice(0, 1e4)
   });
   const extract = node.extract;
-  if (extract && bodyJson) {
+  if (extract && bodyJson2) {
     for (const [varName, jsonPath] of Object.entries(extract)) {
-      const val = getJsonPath2(bodyJson, jsonPath);
+      const val = getJsonPath2(bodyJson2, jsonPath);
       if (val !== void 0) {
         ctx.variables[varName] = String(val);
         if (isSensitiveVariable(varName)) ctx.redactor?.remember(String(val));
@@ -3833,7 +4166,7 @@ async function executeApiAssert(node, ctx) {
       break;
     }
     case "status:range": {
-      const min = Number(node.min ?? 200), max = Number(node.max ?? 299);
+      const [min, max] = statusRange(expected, node.min, node.max);
       if (lastResp.status < min || lastResp.status > max) {
         throw new Error(`Status ${lastResp.status} outside range [${min}-${max}]`);
       }
@@ -3877,7 +4210,7 @@ Got:      ${gotStr.slice(0, 200)}`);
       const headerName = (node.header || "").toLowerCase();
       const headerVal = lastResp.headers[headerName];
       if (expected !== void 0 && String(headerVal) !== String(expected)) {
-        throw new Error(`Header "${headerName}": expected "${expected}", got "${headerVal}"`);
+        throw new Error(`Header "${headerName}" mismatch (values redacted)`);
       } else if (!headerVal) {
         throw new Error(`Header "${headerName}" not present in response`);
       }
@@ -3985,34 +4318,34 @@ async function runApiStepDirect(node, action, ctx, timeoutMs) {
     const t = Date.now();
     let response;
     try {
-      response = await fetch(url, { method, headers, body, signal: controller.signal });
+      response = await fetch(url, { method, headers, body, redirect: requestRedirect(node.redirect), signal: controller.signal });
     } finally {
       clearTimeout(timer);
     }
     const responseTimeMs = Date.now() - t;
     let bodyText = "";
-    let bodyJson = null;
+    let bodyJson2 = null;
     try {
       bodyText = await response.text();
     } catch {
     }
     try {
-      bodyJson = JSON.parse(bodyText);
+      bodyJson2 = JSON.parse(bodyText);
     } catch {
     }
     ctx.lastResponse = {
       status: response.status,
-      headers: {},
-      body: bodyJson ?? bodyText,
+      headers: Object.fromEntries(response.headers.entries()),
+      body: bodyJson2 ?? bodyText,
       bodyText,
       responseTimeMs,
       url,
       method
     };
     const extract = node.extract;
-    if (extract && bodyJson) {
+    if (extract && bodyJson2) {
       for (const [varName, jp] of Object.entries(extract)) {
-        const val = getJsonPath2(bodyJson, jp);
+        const val = getJsonPath2(bodyJson2, jp);
         if (val !== void 0) ctx.variables[varName] = String(val);
       }
     }
@@ -4700,7 +5033,7 @@ function parseVars(argv) {
   return parseVariableArguments(argv);
 }
 function readDotEnvVariables() {
-  const envFile = path4.join(getProjectPaths().root, ".ghostrun.env");
+  const envFile = path5.join(getProjectPaths().root, ".ghostrun.env");
   return fs4.existsSync(envFile) ? parseEnvVariables(fs4.readFileSync(envFile, "utf8")) : {};
 }
 function resolveVars(text, vars) {
@@ -4758,10 +5091,10 @@ async function runCrawleeScrape(url, options = {}) {
     stepNumber: options.stepNumber,
     exploreReportId: options.exploreReportId
   });
-  const scrapeDir = path4.join(SCRAPES_PATH, scrape.id);
+  const scrapeDir = path5.join(SCRAPES_PATH, scrape.id);
   fs4.mkdirSync(scrapeDir, { recursive: true });
-  const resultPath = path4.join(scrapeDir, "result.json");
-  process.env.CRAWLEE_STORAGE_DIR = path4.join(scrapeDir, "crawlee-storage");
+  const resultPath = path5.join(scrapeDir, "result.json");
+  process.env.CRAWLEE_STORAGE_DIR = path5.join(scrapeDir, "crawlee-storage");
   const pages = [];
   try {
     const crawlee = await loadCrawlee();
@@ -5139,17 +5472,18 @@ async function executeFlow(flowId, vars, opts) {
   } catch {
     return { passed: false, runId: "", duration: 0, extractedData: {}, error: "Invalid graph" };
   }
-  if (!Array.isArray(graph.nodes) || !graph.nodes.some((n) => n.type === "action" && typeof n.action === "string" && n.action.length > 0)) {
+  if (!Array.isArray(graph.nodes) || !graph.nodes.some((n) => n.type === "action" && n.phase !== "teardown" && typeof n.action === "string" && n.action.length > 0)) {
     return { passed: false, runId: "", duration: 0, extractedData: {}, error: "Flow has no executable actions" };
   }
   if (!opts?.jsonOutput && !opts?.quiet && vars && Object.keys(vars).length > 0) {
     console.log(import_chalk.default.gray("  Variables: " + Object.keys(vars).map((k) => `${k}=[SET]`).join(", ")));
   }
-  const selectedProfile = getSelectedProfile();
+  const selectedProfile = opts?.profileOverride !== void 0 ? opts.profileOverride : getSelectedProfile();
   preflightMysqlProfile(selectedProfile?.services, graph.nodes);
   const run = db.createRun(flow.id);
   const screenshotsDir = db.getScreenshotsPath(run.id);
-  const actionNodes = graph.nodes.filter((n) => n.type === "action");
+  const nodes = graph.nodes.filter((n) => n.type === "action");
+  const actionNodes = [...nodes.filter((n) => n.phase !== "teardown"), ...nodes.filter((n) => n.phase === "teardown")];
   let stepNum = 1, failed = false;
   let failedStepInfo = null;
   let failureScrapeContext;
@@ -5209,17 +5543,34 @@ async function executeFlow(flowId, vars, opts) {
     if (selectedProfile?.name) console.log("  " + import_chalk.default.gray("Profile: ") + import_chalk.default.cyan(selectedProfile.name));
   }
   try {
-    if (selectedProfile && !opts?.skipProfileAuth) {
-      resolvedProfileAuth = await resolveProfileAuth(selectedProfile, runVars, flow.id, {
+    if (selectedProfile) {
+      const runAuth = () => resolveProfileAuth(selectedProfile, runVars, flow.id, {
         ci: opts?.ci,
         visible: opts?.visible,
         quiet: opts?.quiet,
-        accountId: accountKey
+        accountId: accountKey,
+        skipBootstrap: opts?.skipProfileAuth
       });
+      const effective = getEffectiveAuthForAccount(selectedProfile, accountKey);
+      const strategy = effective?.strategy || selectedProfile.auth?.strategy;
+      const loginName = effective?.loginFlow || selectedProfile.auth?.loginFlow;
+      const isLogin = !!loginName && db.resolveFlow(loginName)?.id === flow.id;
+      if (opts?.authCache && !isLogin && !opts.skipProfileAuth && (strategy === "form" || strategy === "otp-bypass")) {
+        const key = JSON.stringify([selectedProfile.name, accountKey]);
+        if (!opts.authCache.has(key)) opts.authCache.set(key, runAuth());
+        resolvedProfileAuth = await opts.authCache.get(key);
+      } else {
+        resolvedProfileAuth = await runAuth();
+      }
       if (resolvedProfileAuth?.injectedVars) Object.assign(runVars, resolvedProfileAuth.injectedVars);
       Object.assign(runVars, vars || {});
       redactor.rememberSensitiveFields(resolvedProfileAuth?.apiAuth);
       redactor.rememberVariables(resolvedProfileAuth?.injectedVars || {});
+      const state = resolvedProfileAuth?.browserContextOptions?.storageState;
+      if (state && typeof state !== "string") {
+        for (const cookie of state.cookies) redactor.remember(cookie.value);
+        for (const origin of state.origins) for (const item of origin.localStorage) redactor.remember(item.value);
+      }
       if (!profileSessionLoadName && resolvedProfileAuth?.sessionLoadName) {
         profileSessionLoadName = resolvedProfileAuth.sessionLoadName;
         cleanupProfileSession = true;
@@ -5271,6 +5622,7 @@ async function executeFlow(flowId, vars, opts) {
     "set:variable",
     "extract:json",
     "env:switch",
+    "mailbox:otp",
     "email:wait",
     "email:extract-link",
     "email:extract-otp",
@@ -5282,7 +5634,9 @@ async function executeFlow(flowId, vars, opts) {
     "db:assert"
   ]);
   const hasBrowserActions = actionNodes.some((n) => !API_ONLY_ACTIONS.has(n.action));
-  const privateEvidence = graphNeedsPrivateEvidence(actionNodes, runVars) || graphNeedsPrivateEvidence([{ url: startUrl }], runVars) || !!resolvedProfileAuth || !!profileSessionLoadName;
+  const configuredMasks = projectConfig.policies?.screenshotMaskSelectors;
+  const mailboxPrivateEvidence = actionNodes.some((node) => node.action === "mailbox:otp");
+  const privateEvidence = configuredMasks !== void 0 && (!Array.isArray(configuredMasks) || configuredMasks.length > 0) || graphNeedsPrivateEvidence(actionNodes, runVars) || graphNeedsPrivateEvidence([{ url: startUrl }], runVars) || !!resolvedProfileAuth || !!profileSessionLoadName;
   const captureScreenshots = !process.argv.includes("--no-screenshots");
   if (hasBrowserActions && privateEvidence) {
     log(import_chalk.default.gray("  Visual screenshots privacy-masked; trace/video omitted for secret-bearing runs."));
@@ -5300,7 +5654,7 @@ async function executeFlow(flowId, vars, opts) {
   let page = null;
   if (hasBrowserActions) {
     browser = await import_playwright.chromium.launch({ headless: !opts?.visible });
-    const videoDir = opts?.video && !privateEvidence ? path4.join(PROJECT_GHOSTRUN_PATH, "runs", run.id) : void 0;
+    const videoDir = opts?.video && !privateEvidence ? path5.join(PROJECT_GHOSTRUN_PATH, "runs", run.id) : void 0;
     if (videoDir && !fs4.existsSync(videoDir)) fs4.mkdirSync(videoDir, { recursive: true });
     browserCtx = await browser.newContext({
       ...resolvedProfileAuth?.browserContextOptions || {},
@@ -5342,8 +5696,10 @@ async function executeFlow(flowId, vars, opts) {
   }
   const pendingEvidence = [];
   for (const node of actionNodes) {
+    const teardown = node.phase === "teardown";
+    if (failed && !teardown) continue;
     redactor.rememberReferences(node, runVars);
-    const label = redact(node.label || node.action || "Step " + stepNum), action = node.action;
+    const label = (teardown ? "Teardown: " : "") + redact(node.label || node.action || "Step " + stepNum), action = node.action;
     const barStr = progressBar(stepNum, actionNodes.length);
     log(import_chalk.default.cyan(`
   [${stepNum}/${actionNodes.length}]`) + ` ${barStr} ` + import_chalk.default.white(label));
@@ -5367,6 +5723,19 @@ async function executeFlow(flowId, vars, opts) {
       }
       redactor.rememberSensitiveFields(resolvedNode.auth);
       await executeAction(page, action, resolvedNode, ctx, run.id, stepNum);
+      const loginAuth = selectedProfile && getEffectiveAuthForAccount(selectedProfile, accountKey);
+      const loginName = loginAuth?.loginFlow || selectedProfile?.auth?.loginFlow;
+      const readiness = selectedProfile?.auth;
+      if (page && action === "click" && readiness?.readyUrl && readiness.readyAfterSelector && resolvedNode.selector === resolveVars(readiness.readyAfterSelector, runVars) && loginName && db.resolveFlow(loginName)?.id === flow.id) {
+        const expected = new URL(resolveVars(readiness.readyUrl, runVars), selectedProfile?.baseUrl || page.url());
+        const timeout = readiness.readyTimeoutMs ?? 15e3;
+        if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 12e4) throw new Error("Invalid authenticated readiness timeout");
+        try {
+          await page.waitForURL((url) => url.origin === expected.origin && url.pathname === expected.pathname && (!expected.search || url.search === expected.search), { timeout, waitUntil: "domcontentloaded" });
+        } catch {
+          throw new Error("Authenticated state did not become ready before timeout");
+        }
+      }
       if (action === "click" && page) {
         await page.waitForLoadState("domcontentloaded", { timeout: 3e3 }).catch(() => {
         });
@@ -5376,9 +5745,9 @@ async function executeFlow(flowId, vars, opts) {
       const currentStep = stepNum;
       db.updateStep(step.id, { status: "passed", duration });
       const saveVisual = async () => {
-        const screenshot = !isApiAction && page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName).catch(() => void 0) : void 0;
+        const screenshot = !isApiAction && page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName || mailboxPrivateEvidence, configuredMasks).catch(() => void 0) : void 0;
         if (screenshot && captureScreenshots) {
-          const sp = path4.join(screenshotsDir, `step-${currentStep}.png`);
+          const sp = path5.join(screenshotsDir, `step-${currentStep}.png`);
           fs4.writeFileSync(sp, screenshot);
           let diffPercent;
           const baseline = db.getBaseline(flow.id, currentStep);
@@ -5490,9 +5859,9 @@ async function executeFlow(flowId, vars, opts) {
         }
       }
       try {
-        const screenshot = page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName).catch(() => void 0) : void 0;
+        const screenshot = page ? await captureMaskedScreenshot(page, redactor, !!resolvedProfileAuth || !!profileSessionLoadName || mailboxPrivateEvidence, configuredMasks).catch(() => void 0) : void 0;
         if (screenshot && captureScreenshots) {
-          const sp = path4.join(screenshotsDir, `step-${stepNum}-FAILED.png`);
+          const sp = path5.join(screenshotsDir, `step-${stepNum}-FAILED.png`);
           fs4.writeFileSync(sp, screenshot);
           db.updateStep(step.id, { status: "failed", duration, errorMessage, screenshotPath: sp });
         } else {
@@ -5521,14 +5890,20 @@ async function executeFlow(flowId, vars, opts) {
       }
       log(import_chalk.default.red(`      \u2717 failed (${duration}ms)`));
       log(import_chalk.default.red(`        \u2514\u2500 ${errorMessage}`));
-      failedStepInfo = { name: label, action, selector: typeof node.selector === "string" ? redact(node.selector) : null, errorMessage };
+      failedStepInfo ??= { name: label, action, selector: typeof node.selector === "string" ? redact(node.selector) : null, errorMessage };
       opts?.onError?.(errorMessage);
       failed = true;
-      break;
     }
     stepNum++;
   }
   await Promise.all(pendingEvidence);
+  if (!failed && opts?.captureAuthState && browserCtx) {
+    try {
+      opts.captureAuthState(await browserCtx.storageState());
+    } catch {
+      failed = true;
+    }
+  }
   if (opts?.sessionSave && browserCtx) {
     try {
       const count = await saveSession(browserCtx, opts.sessionSave);
@@ -5539,15 +5914,15 @@ async function executeFlow(flowId, vars, opts) {
   }
   let traceOutputPath = null;
   if (opts?.trace && browserCtx && !privateEvidence) {
-    traceOutputPath = path4.join(PROJECT_GHOSTRUN_PATH, "runs", run.id, "trace.zip");
-    const traceDir = path4.dirname(traceOutputPath);
+    traceOutputPath = path5.join(PROJECT_GHOSTRUN_PATH, "runs", run.id, "trace.zip");
+    const traceDir = path5.dirname(traceOutputPath);
     if (!fs4.existsSync(traceDir)) fs4.mkdirSync(traceDir, { recursive: true });
     try {
       await browserCtx.tracing.stop({ path: traceOutputPath });
     } catch {
     }
   }
-  const videoRecordDir = opts?.video && !privateEvidence ? path4.join(PROJECT_GHOSTRUN_PATH, "runs", run.id) : null;
+  const videoRecordDir = opts?.video && !privateEvidence ? path5.join(PROJECT_GHOSTRUN_PATH, "runs", run.id) : null;
   if (browser) await browser.close();
   if (cleanupProfileSession && profileSessionLoadName) {
     const tempSessionPath = sessionFilePath(profileSessionLoadName);
@@ -5634,8 +6009,16 @@ async function executeFlow(flowId, vars, opts) {
   console.log();
   return { passed: !failed, runId: run.id, duration: totalDuration, extractedData, error: failedStepInfo?.errorMessage, scrapeDiagnostics };
 }
-async function captureMaskedScreenshot(page, redactor, unknownAuth) {
+async function captureMaskedScreenshot(page, redactor, unknownAuth, configuredSelectors) {
+  if (configuredSelectors !== void 0 && (!Array.isArray(configuredSelectors) || configuredSelectors.some((s) => typeof s !== "string" || !s.trim()))) {
+    throw new Error("Invalid screenshot mask selector configuration");
+  }
   const mask = [page.locator("input,textarea,select,[contenteditable],canvas,svg,img,image,iframe,video,object,embed"), page.getByText(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/)];
+  for (const selector of configuredSelectors ?? []) {
+    const locator = page.locator(selector);
+    await locator.count();
+    mask.push(locator);
+  }
   for (const secret of redactor.screenshotSecrets()) {
     if (secret) mask.push(page.getByText(secret, { exact: false }));
   }
@@ -5862,6 +6245,9 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
     case "assert:csv":
       assertCsv(ctx?.capturedCsv, node.headers, node.rows);
       break;
+    case "assert:xlsx":
+      await assertXlsx(ctx?.capturedCsv, node.sheet, node.headers, node.rows);
+      break;
     case "iframe:enter": {
       const frame = p.frameLocator(node.selector);
       p.__activeFrame = frame;
@@ -5871,39 +6257,21 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
       p.__activeFrame = null;
       break;
     case "assert:visible": {
-      const maxRetries = 2;
-      const retryTimeout = 8e3;
-      let lastError = "";
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        try {
-          await p.locator(node.selector).first().waitFor({ state: "visible", timeout: retryTimeout });
-          const isVisible2 = await p.locator(node.selector).first().isVisible({ timeout: 5e3 });
-          if (isVisible2) break;
-        } catch (e) {
-          lastError = e instanceof Error ? e.message : String(e);
-          if (attempt < maxRetries) await p.waitForTimeout(1e3);
-        }
+      const timeout = stepTimeout(node.timeoutMs, action);
+      try {
+        await p.locator(node.selector).first().waitFor({ state: "visible", timeout });
+      } catch {
+        throw new Error(`assert:visible failed \u2014 element not visible within ${timeout}ms`);
       }
-      const isVisible = await p.locator(node.selector).first().isVisible({ timeout: 5e3 }).catch(() => false);
-      if (!isVisible) throw new Error(`assert:visible failed \u2014 "${node.selector}" is not visible (tried ${maxRetries + 1}x with smart wait)`);
       break;
     }
     case "assert:hidden": {
-      const maxRetries = 2;
-      const retryTimeout = 4e3;
-      let lastError = "";
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        try {
-          await p.locator(node.selector).first().waitFor({ state: "hidden", timeout: retryTimeout });
-          const isHidden2 = await p.locator(node.selector).first().isHidden({ timeout: 5e3 });
-          if (isHidden2) break;
-        } catch (e) {
-          lastError = e instanceof Error ? e.message : String(e);
-          if (attempt < maxRetries) await p.waitForTimeout(500);
-        }
+      const timeout = stepTimeout(node.timeoutMs, action);
+      try {
+        await p.locator(node.selector).first().waitFor({ state: "hidden", timeout });
+      } catch {
+        throw new Error(`assert:hidden failed \u2014 element not hidden within ${timeout}ms`);
       }
-      const isHidden = await p.locator(node.selector).first().isHidden({ timeout: 5e3 }).catch(() => true);
-      if (!isHidden) throw new Error(`assert:hidden failed \u2014 "${node.selector}" is visible but expected hidden`);
       break;
     }
     case "assert:value": {
@@ -6005,6 +6373,16 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
           ctx.variables["baseUrl"] = env.baseUrl;
         }
       }
+      break;
+    }
+    case "mailbox:otp": {
+      if (!ctx?.redactor) throw new Error("mailbox:otp requires a protected flow execution context");
+      const name = node.variable ?? "otpCode";
+      if (typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name) || name === "__proto__" || name === "constructor" || name === "prototype") {
+        throw new Error("mailbox:otp invalid output variable");
+      }
+      const code = await waitForMailboxOtp(ctx.profileServices?.mailbox, node, (value) => ctx.redactor.remember(value));
+      ctx.variables[name] = code;
       break;
     }
     case "email:wait": {
@@ -6166,7 +6544,7 @@ async function executeAction(page, action, node, ctx, runId, stepNumber) {
       if (!pg?.connectionSecret) throw new Error("services:seed requires profile.services.postgres.connectionSecret");
       const paths = getProjectPaths();
       const fixtures = (pg.fixtures || []).map(
-        (f) => path4.isAbsolute(f) ? f : path4.join(paths.fixturesSql, f)
+        (f) => path5.isAbsolute(f) ? f : path5.join(paths.fixturesSql, f)
       );
       if (fixtures.length === 0) throw new Error("services:seed: no fixtures listed in profile.services.postgres.fixtures");
       await runSqlFixtures(fixtures, pg.connectionSecret);
@@ -6259,7 +6637,7 @@ async function runFlow(id, vars) {
   const visualThreshold = thresholdRaw ? parseFloat(thresholdRaw) : void 0;
   const config = readConfig();
   const allowAiSummary = process.argv.includes("--ai") && !process.argv.includes("--no-ai") && (!ciMode || (config.policies?.allowAiInCi || "summary-only") !== "off");
-  if (!jsonOutput) {
+  if (!jsonOutput && !process.argv.includes("--dry-run")) {
     printLogo();
     divider();
   }
@@ -6271,6 +6649,28 @@ async function runFlow(id, vars) {
     throw err;
   }
   if (!flow) throw new CliUsageError("Flow not found: " + id);
+  if (process.argv.includes("--dry-run")) {
+    let graph;
+    try {
+      graph = JSON.parse(flow.graph);
+    } catch {
+      throw new CliUsageError("Invalid graph");
+    }
+    if (!Array.isArray(graph.nodes)) throw new CliUsageError("Invalid graph");
+    const actions = graph.nodes.filter((node) => node.type === "action" && typeof node.action === "string");
+    if (!actions.length) throw new CliUsageError("Flow has no executable actions");
+    const skippedSteps = actions.map((node, i) => ({
+      stepNumber: i + 1,
+      action: /^[a-z][a-z:-]{0,39}$/.test(String(node.action)) ? String(node.action) : "unknown",
+      reason: node.action === "click" ? "Click may submit/save or otherwise mutate target" : "Plan only; no target execution"
+    }));
+    const jsonResult = { dryRun: true, passed: null, runId: null, skippedSteps, message: "Plan only; no target I/O or QA verdict" };
+    if (!jsonOutput) {
+      console.log("Dry-run plan only \u2014 no target I/O, authentication, mutations or QA verdict.");
+      for (const item of skippedSteps) console.log(`  Step ${item.stepNumber} (${item.action}): skipped \u2014 ${item.reason}`);
+    }
+    return { passed: true, runId: "", ...jsonOutput ? { jsonResult } : {} };
+  }
   if (!jsonOutput) {
     console.log(import_chalk.default.bold("\n  Running: ") + import_chalk.default.white(flow.name) + (visible ? import_chalk.default.yellow(" [visible]") : "") + (ciMode ? import_chalk.default.cyan(" [ci]") : "") + (baseline ? import_chalk.default.magenta(" [baseline]") : "") + (video ? import_chalk.default.magenta(" [video]") : "") + (trace ? import_chalk.default.blue(" [trace]") : "") + "\n");
   }
@@ -6454,7 +6854,7 @@ async function runDiff(runId1, runId2) {
     process.exit(1);
     return;
   }
-  const diffDir = path4.join(DATA_PATH2, "diffs", `${run1.id.slice(0, 8)}_vs_${run2.id.slice(0, 8)}`);
+  const diffDir = path5.join(DATA_PATH2, "diffs", `${run1.id.slice(0, 8)}_vs_${run2.id.slice(0, 8)}`);
   fs4.mkdirSync(diffDir, { recursive: true });
   const maxSteps = Math.max(steps1.length, steps2.length);
   let changed = 0, same = 0, missing = 0;
@@ -6479,7 +6879,7 @@ async function runDiff(runId1, runId2) {
       const diff = new PNG({ width: w, height: h });
       const numDiff = pixelmatch(img1.data, img2.data, diff.data, w, h, { threshold: 0.1 });
       const pct = (numDiff / (w * h) * 100).toFixed(1);
-      const diffPath = path4.join(diffDir, `step-${i}-diff.png`);
+      const diffPath = path5.join(diffDir, `step-${i}-diff.png`);
       fs4.writeFileSync(diffPath, PNG.sync.write(diff));
       const isChanged = parseFloat(pct) > 0.5;
       if (isChanged) changed++;
@@ -6878,9 +7278,9 @@ function parseSimpleYaml(text) {
     const rest = trimmed.slice(colonIdx + 1).trim();
     if (!Array.isArray(parent)) {
       if (rest === "" || rest === "|" || rest === ">") {
-        const child = {};
-        parent[key] = child;
-        stack.push({ obj: child, indent });
+        const child2 = {};
+        parent[key] = child2;
+        stack.push({ obj: child2, indent });
       } else if (rest === "-" || rest.startsWith("- ")) {
         const arr = [];
         parent[key] = arr;
@@ -6915,7 +7315,7 @@ async function runFlowFromSpec(filepath) {
   }
   const version = spec.openapi || spec.swagger || "2";
   const specInfo = spec.info || {};
-  const title = specInfo.title || path4.basename(filepath, path4.extname(filepath));
+  const title = specInfo.title || path5.basename(filepath, path5.extname(filepath));
   const servers = spec.servers || [];
   const baseUrl = servers[0]?.url || (spec.host ? `https://${spec.host}${spec.basePath || ""}` : "");
   const paths = spec.paths || {};
@@ -7126,7 +7526,7 @@ function buildFailureHeadline(flowName, failedStep) {
   return `Step ${failedStep.stepNumber}: ${failedStep.action} failed in "${flowName}" \u2014 ${err}`;
 }
 function getRunEvidenceDir(runId) {
-  return path4.join(PROJECT_GHOSTRUN_PATH, "runs", runId);
+  return path5.join(PROJECT_GHOSTRUN_PATH, "runs", runId);
 }
 function buildFailureV1(params) {
   const headline = buildFailureHeadline(params.flowName, {
@@ -7335,7 +7735,7 @@ function writeEvidenceBundle(runId, opts) {
   const flowName = flow?.name || run.flowId;
   const pkgVersion = (() => {
     try {
-      const pkgPath = path4.join(path4.dirname(fs4.realpathSync(process.argv[1])), "package.json");
+      const pkgPath = path5.join(path5.dirname(fs4.realpathSync(process.argv[1])), "package.json");
       return JSON.parse(fs4.readFileSync(pkgPath, "utf8")).version;
     } catch {
       return "unknown";
@@ -7351,14 +7751,14 @@ function writeEvidenceBundle(runId, opts) {
     errorMessage: s.errorMessage,
     screenshot: s.screenshotPath
   })).join("\n");
-  fs4.writeFileSync(path4.join(evidenceDir, "steps.jsonl"), stepsJsonl + (stepsJsonl ? "\n" : ""));
+  fs4.writeFileSync(path5.join(evidenceDir, "steps.jsonl"), stepsJsonl + (stepsJsonl ? "\n" : ""));
   const screenshotRefs = [];
   for (const step of steps) {
     if (step.screenshotPath && fs4.existsSync(step.screenshotPath)) {
-      const dest = path4.join(evidenceDir, "screenshots", path4.basename(step.screenshotPath));
-      fs4.mkdirSync(path4.dirname(dest), { recursive: true });
+      const dest = path5.join(evidenceDir, "screenshots", path5.basename(step.screenshotPath));
+      fs4.mkdirSync(path5.dirname(dest), { recursive: true });
       fs4.copyFileSync(step.screenshotPath, dest);
-      screenshotRefs.push(path4.relative(evidenceDir, dest));
+      screenshotRefs.push(path5.relative(evidenceDir, dest));
     }
   }
   const failedStep = steps.find((s) => s.status === "failed");
@@ -7386,10 +7786,10 @@ function writeEvidenceBundle(runId, opts) {
       similarFailures30d: getRecentFailureRepeatCount(run.flowId, failedStep.errorMessage || "")
     });
     headline = failure.headline;
-    failurePath = path4.join(evidenceDir, "failure.v1.json");
+    failurePath = path5.join(evidenceDir, "failure.v1.json");
     fs4.writeFileSync(failurePath, JSON.stringify(failure, null, 2));
   }
-  const reportPath = path4.join(evidenceDir, "report.html");
+  const reportPath = path5.join(evidenceDir, "report.html");
   generateRunReportSync(runId, reportPath, headline);
   const manifest = {
     schemaVersion: EVIDENCE_SCHEMA_VERSION,
@@ -7410,7 +7810,7 @@ function writeEvidenceBundle(runId, opts) {
       screenshots: screenshotRefs
     }
   };
-  const manifestPath = path4.join(evidenceDir, "manifest.json");
+  const manifestPath = path5.join(evidenceDir, "manifest.json");
   fs4.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
   return manifestPath;
 }
@@ -7421,17 +7821,17 @@ function generateRunReportSync(runId, outFile, headlineOverride) {
   if (html) fs4.writeFileSync(outFile, html);
 }
 function resolveStepScreenshotSrc(step, evidenceDir) {
-  const bundled = step.screenshotPath ? path4.join(evidenceDir, "screenshots", path4.basename(step.screenshotPath)) : null;
+  const bundled = step.screenshotPath ? path5.join(evidenceDir, "screenshots", path5.basename(step.screenshotPath)) : null;
   if (bundled && fs4.existsSync(bundled)) {
-    return `screenshots/${path4.basename(bundled)}`;
+    return `screenshots/${path5.basename(bundled)}`;
   }
   if (step.screenshotPath && fs4.existsSync(step.screenshotPath)) {
-    return `screenshots/${path4.basename(step.screenshotPath)}`;
+    return `screenshots/${path5.basename(step.screenshotPath)}`;
   }
   return null;
 }
 function loadFailureV1ForRun(runId) {
-  const failurePath = path4.join(getRunEvidenceDir(runId), "failure.v1.json");
+  const failurePath = path5.join(getRunEvidenceDir(runId), "failure.v1.json");
   if (!fs4.existsSync(failurePath)) return null;
   try {
     return JSON.parse(fs4.readFileSync(failurePath, "utf8"));
@@ -7463,7 +7863,7 @@ function resolveRepairProposalsForRun(runId, failureV1) {
 }
 function getGhostrunPkgVersion() {
   try {
-    const pkgPath = path4.join(path4.dirname(fs4.realpathSync(process.argv[1])), "package.json");
+    const pkgPath = path5.join(path5.dirname(fs4.realpathSync(process.argv[1])), "package.json");
     return JSON.parse(fs4.readFileSync(pkgPath, "utf8")).version;
   } catch {
     return "unknown";
@@ -8674,19 +9074,19 @@ setInterval(loadFlows, 10000); // refresh every 10s
     commandHistory.splice(50);
     return new Promise((resolve4) => {
       const started = Date.now();
-      const child = spawn(process.execPath, [process.argv[1], normalized.command, ...normalized.args], {
+      const child2 = spawn(process.execPath, [process.argv[1], normalized.command, ...normalized.args], {
         cwd: process.cwd(),
         env: { ...process.env, NO_COLOR: "1" },
         stdio: ["ignore", "pipe", "pipe"]
       });
       let output = "";
-      child.stdout.on("data", (chunk) => {
+      child2.stdout.on("data", (chunk) => {
         output += chunk.toString();
       });
-      child.stderr.on("data", (chunk) => {
+      child2.stderr.on("data", (chunk) => {
         output += chunk.toString();
       });
-      child.on("error", (err) => {
+      child2.on("error", (err) => {
         record.status = "failed";
         record.exitCode = 1;
         record.duration = Date.now() - started;
@@ -8694,7 +9094,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
         record.output = err.message;
         resolve4(record);
       });
-      child.on("close", (code) => {
+      child2.on("close", (code) => {
         record.exitCode = code;
         record.status = code === 0 ? "passed" : "failed";
         record.duration = Date.now() - started;
@@ -8715,7 +9115,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
       return;
     }
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
-    const path5 = url.pathname;
+    const path6 = url.pathname;
     const stateChanging = !["GET", "HEAD", "OPTIONS"].includes(req.method || "");
     const token = req.headers["x-ghostrun-dashboard"];
     const fetchSite = req.headers["sec-fetch-site"];
@@ -8739,12 +9139,12 @@ setInterval(loadFlows, 10000); // refresh every 10s
       res.end();
       return;
     }
-    if (req.method === "GET" && path5 === "/") {
+    if (req.method === "GET" && path6 === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(DASHBOARD_HTML.replace("__GHOSTRUN_DASHBOARD_NONCE__", nonce));
       return;
     }
-    if (req.method === "GET" && path5 === "/api/flows") {
+    if (req.method === "GET" && path6 === "/api/flows") {
       const flows = db.listFlows();
       const runs = db.listRuns(void 0, 500);
       const lastRunMap = {};
@@ -8778,8 +9178,8 @@ setInterval(loadFlows, 10000); // refresh every 10s
       }));
       return;
     }
-    if (req.method === "DELETE" && path5.startsWith("/api/flows/")) {
-      const id = path5.replace("/api/flows/", "");
+    if (req.method === "DELETE" && path6.startsWith("/api/flows/")) {
+      const id = path6.replace("/api/flows/", "");
       try {
         db.deleteFlow(id);
         res.writeHead(200);
@@ -8790,7 +9190,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
       }
       return;
     }
-    if (req.method === "GET" && path5 === "/api/runs") {
+    if (req.method === "GET" && path6 === "/api/runs") {
       const flows = db.listFlows();
       const flowMap = {};
       flows.forEach((f) => {
@@ -8802,7 +9202,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
       res.end(JSON.stringify(runsWithName));
       return;
     }
-    if (req.method === "GET" && path5 === "/api/commands") {
+    if (req.method === "GET" && path6 === "/api/commands") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         allowed: ["status", "flow:list", "run:list", "env:list", "suite:list", "schedule:list", "perf:list", "scrape:list", "store:list", "run"],
@@ -8810,7 +9210,7 @@ setInterval(loadFlows, 10000); // refresh every 10s
       }));
       return;
     }
-    if (req.method === "POST" && path5 === "/api/commands/run") {
+    if (req.method === "POST" && path6 === "/api/commands/run") {
       try {
         const body = await parseJsonBody(req);
         const command = String(body.command || "");
@@ -8824,12 +9224,12 @@ setInterval(loadFlows, 10000); // refresh every 10s
       }
       return;
     }
-    if (req.method === "GET" && path5 === "/api/run") {
+    if (req.method === "GET" && path6 === "/api/run") {
       res.writeHead(405, { "Allow": "POST", "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "Flow execution requires POST and a dashboard token" }));
       return;
     }
-    if (req.method === "POST" && path5 === "/api/run") {
+    if (req.method === "POST" && path6 === "/api/run") {
       let sendEvent = function(event, data) {
         res.write(`event: ${event}
 data: ${JSON.stringify(data)}
@@ -8873,7 +9273,7 @@ data: ${JSON.stringify(data)}
       res.end();
       return;
     }
-    if (req.method === "POST" && path5 === "/api/chat") {
+    if (req.method === "POST" && path6 === "/api/chat") {
       try {
         const input = await parseJsonBody(req);
         if (typeof input.message !== "string" || !input.message.trim() || input.message.length > 4e3) throw new Error("Message must be between 1 and 4000 characters");
@@ -9511,7 +9911,7 @@ async function runImprove() {
     safeguards
   };
   const reportPath = saveImproveReport(report);
-  const markdownPath = path4.join(path4.dirname(reportPath), `${path4.basename(reportPath, ".json")}.md`);
+  const markdownPath = path5.join(path5.dirname(reportPath), `${path5.basename(reportPath, ".json")}.md`);
   const markdown = [
     "# GhostRun Improve Report",
     "",
@@ -9777,7 +10177,7 @@ function pageDataFromScrapedPage(p) {
   };
 }
 async function bfsCrawl(startUrl, screenshotsDir, maxPages, onProgress) {
-  const normalize = (u) => {
+  const normalize2 = (u) => {
     try {
       const parsed = new URL(u);
       return parsed.origin + parsed.pathname.replace(/\/$/, "");
@@ -9787,8 +10187,8 @@ async function bfsCrawl(startUrl, screenshotsDir, maxPages, onProgress) {
   };
   const visited = /* @__PURE__ */ new Set();
   const queued = /* @__PURE__ */ new Set();
-  const queue = [normalize(startUrl)];
-  queued.add(normalize(startUrl));
+  const queue = [normalize2(startUrl)];
+  queued.add(normalize2(startUrl));
   const pages = [];
   const allowedHosts = /* @__PURE__ */ new Set();
   const inputHost = new URL(startUrl).hostname;
@@ -9801,7 +10201,7 @@ async function bfsCrawl(startUrl, screenshotsDir, maxPages, onProgress) {
   const page = await context.newPage();
   while (queue.length > 0 && pages.length < maxPages) {
     const url = queue.shift();
-    const key = normalize(url);
+    const key = normalize2(url);
     if (visited.has(key)) continue;
     visited.add(key);
     try {
@@ -9933,7 +10333,7 @@ async function bfsCrawl(startUrl, screenshotsDir, maxPages, onProgress) {
         };
         return { forms, searchInputs, standaloneInputs: standaloneInputs.slice(0, 5), ctaButtons: ctaButtons.slice(0, 8), spaIndicators };
       }).catch(() => ({ forms: [], searchInputs: [], standaloneInputs: [], ctaButtons: [], spaIndicators: void 0 }));
-      const ssPath = path4.join(screenshotsDir, `page-${pages.length + 1}.jpg`);
+      const ssPath = path5.join(screenshotsDir, `page-${pages.length + 1}.jpg`);
       await page.screenshot({ path: ssPath, type: "jpeg", quality: 60 }).catch(() => {
       });
       const ssExists = fs4.existsSync(ssPath);
@@ -9947,7 +10347,7 @@ async function bfsCrawl(startUrl, screenshotsDir, maxPages, onProgress) {
         spaIndicators: interactives.spaIndicators
       });
       for (const link of sameHostLinks) {
-        const norm = normalize(link);
+        const norm = normalize2(link);
         if (!visited.has(norm) && !queued.has(norm)) {
           queue.push(norm);
           queued.add(norm);
@@ -10309,7 +10709,7 @@ async function runExplore(url) {
   }
   const maxPages = Math.min(parseInt(maxPagesStr, 10), 100);
   const report = db.createExploreReport(url, env);
-  const exploreDir = path4.join(DATA_PATH2, "explore", report.id);
+  const exploreDir = path5.join(DATA_PATH2, "explore", report.id);
   fs4.mkdirSync(exploreDir, { recursive: true });
   let cookiesJson = null;
   if (loginCreds) {
@@ -10435,7 +10835,7 @@ async function runExplore(url) {
   const s3 = spinner();
   s3.start("Generating report...");
   const reportHtml = generateExploreHtml(report, pages, candidates);
-  const reportPath = path4.join(exploreDir, "report.html");
+  const reportPath = path5.join(exploreDir, "report.html");
   fs4.writeFileSync(reportPath, reportHtml, "utf-8");
   db.updateExploreReport(report.id, { status: "complete", reportPath });
   s3.stop("Report generated");
@@ -10533,7 +10933,7 @@ async function runSuiteCreate(name) {
   info("ID: " + import_chalk.default.gray(suite.id.slice(0, 8)));
   console.log();
 }
-async function runSuiteAdd(suiteName, flowName) {
+async function runSuiteAdd(suiteName, flowName, profileName) {
   const suite = db.findSuiteByNameOrId(suiteName);
   if (!suite) {
     errorMsg("Suite not found: " + suiteName);
@@ -10544,9 +10944,51 @@ async function runSuiteAdd(suiteName, flowName) {
     errorMsg("Flow not found: " + flowName);
     process.exit(1);
   }
-  db.addFlowToSuite(suite.id, flow.id);
+  if (profileName !== void 0) validateSuiteProfile(profileName);
+  db.addFlowToSuite(suite.id, flow.id, profileName);
   success(`Added "${flow.name}" to suite "${suite.name}"`);
   console.log();
+}
+function validateSuiteProfile(name) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) throw new CliUsageError("Invalid suite entry profile name");
+  const profile = getProfile(name);
+  if (!profile) throw new CliUsageError("Suite entry profile not found: " + name);
+  return profile;
+}
+async function runSuiteExport(name, file) {
+  const suite = db.findSuiteByNameOrId(name);
+  if (!suite) throw new CliUsageError("Suite not found");
+  const flows = db.getSuiteFlows(suite.id);
+  const entries = flows.map((f) => {
+    if (db.findFlowsByExactName(f.flowName).length !== 1) throw new CliUsageError("Cannot export ambiguous flow name");
+    return { flow: f.flowName, ...f.profileName ? { profile: f.profileName } : {} };
+  });
+  fs4.writeFileSync(file, JSON.stringify({ version: 1, name: suite.name, description: suite.description, entries }, null, 2) + "\n", { flag: "wx" });
+  success("Suite exported");
+}
+async function runSuiteImport(file, asNew) {
+  let data;
+  try {
+    if (fs4.statSync(file).size > 1024 * 1024) throw new Error();
+    data = JSON.parse(fs4.readFileSync(file, "utf8"));
+  } catch {
+    throw new CliUsageError("Invalid suite file");
+  }
+  const raw = data;
+  if (!raw || raw.version !== 1 || typeof raw.name !== "string" || !raw.name.trim() || raw.description != null && typeof raw.description !== "string" || !Array.isArray(raw.entries) || raw.entries.length > 1e3)
+    throw new CliUsageError("Invalid suite file schema");
+  const name = (asNew ?? raw.name).trim();
+  if (!name || db.listSuites().some((s) => s.name.trim().toLowerCase() === name.toLowerCase()))
+    throw new CliUsageError("Suite name already exists or is empty; use --as-new <name>");
+  const entries = raw.entries.map((entry) => {
+    if (!entry || typeof entry.flow !== "string" || !entry.flow.trim() || entry.profile !== void 0 && typeof entry.profile !== "string") throw new CliUsageError("Invalid suite entry");
+    const matches = db.findFlowsByExactName(entry.flow);
+    if (matches.length !== 1) throw new CliUsageError("Suite entry flow is missing or ambiguous");
+    if (entry.profile !== void 0) validateSuiteProfile(entry.profile);
+    return { flowId: matches[0].id, profileName: entry.profile };
+  });
+  db.importSuite({ name, description: raw.description }, entries);
+  success("Suite imported");
 }
 async function runSuiteList() {
   const suites = db.listSuites();
@@ -10581,12 +11023,13 @@ async function runSuiteShow(name) {
   }
   console.log(import_chalk.default.gray("  #   Flow Name"));
   console.log(import_chalk.default.gray("  " + "\u2500".repeat(44)));
-  flows.forEach((f, i) => console.log(`  ${import_chalk.default.gray(String(i + 1).padStart(2))}  ${import_chalk.default.white(f.flowName)}`));
+  flows.forEach((f, i) => console.log(`  ${import_chalk.default.gray(String(i + 1).padStart(2))}  ${import_chalk.default.white(f.flowName)}${f.profileName ? import_chalk.default.gray(" [" + f.profileName + "]") : ""}`));
   console.log();
 }
 async function runSuiteRun(name, vars) {
   const ci = process.argv.includes("--ci");
   const parallel = process.argv.includes("--parallel");
+  const authCache = process.argv.includes("--login-once") ? /* @__PURE__ */ new Map() : void 0;
   const output = parseFlagValue(process.argv, "--output");
   const jsonOutput = output === "json";
   const reporter = parseFlagValue(process.argv, "--reporter");
@@ -10596,7 +11039,17 @@ async function runSuiteRun(name, vars) {
   const suite = db.findSuiteByNameOrId(name);
   const profile = getSelectedProfile();
   const flows = suite ? db.getSuiteFlows(suite.id) : [];
-  const error = !suite ? "Suite not found: " + name : getSelectedProfileName() && !profile ? "Profile not found: " + getSelectedProfileName() : !flows.length ? "No flows in this suite." : void 0;
+  let profileError = false;
+  const entryProfiles = /* @__PURE__ */ new Map();
+  for (const entry of flows) {
+    if (!entry.profileName || entryProfiles.has(entry.profileName)) continue;
+    try {
+      entryProfiles.set(entry.profileName, validateSuiteProfile(entry.profileName));
+    } catch {
+      profileError = true;
+    }
+  }
+  const error = !suite ? "Suite not found: " + name : getSelectedProfileName() && !profile ? "Profile not found: " + getSelectedProfileName() : profileError ? "Invalid or missing suite entry profile" : !flows.length ? "No flows in this suite." : void 0;
   const results = [];
   if (!jsonOutput) {
     printLogo();
@@ -10606,12 +11059,15 @@ async function runSuiteRun(name, vars) {
 `));
   }
   const runOne = async (sf, index) => {
-    const base = { index: index + 1, flowId: sf.flowId, name: sf.flowName };
+    const effectiveProfile = sf.profileName ? entryProfiles.get(sf.profileName) : profile;
+    const base = { index: index + 1, flowId: sf.flowId, name: sf.flowName, profile: effectiveProfile?.name ?? null };
     try {
       const result = await executeFlow(sf.flowId, vars, {
         quiet: true,
         ci,
         allowAiSummary,
+        authCache,
+        profileOverride: effectiveProfile,
         visible: process.argv.includes("--visible"),
         video: process.argv.includes("--video"),
         trace: process.argv.includes("--trace")
@@ -10637,7 +11093,7 @@ async function runSuiteRun(name, vars) {
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   const success2 = !error && results.length > 0 && failed === 0;
-  if (!success2) process.exitCode = results.some((r) => r.configError) ? 2 : 1;
+  if (!success2) process.exitCode = profileError || results.some((r) => r.configError) ? 2 : 1;
   let junitPath;
   if (reporter === "junit") {
     const cases = error ? [{ name: "Suite validation", status: "failed", duration: 0, errorMessage: error }] : results.map((r) => ({ name: r.name, status: r.passed ? "passed" : "failed", duration: r.duration, errorMessage: r.error }));
@@ -10684,11 +11140,11 @@ async function runBaselineSet(id) {
   }
   const steps = db.listSteps(result.runId);
   let count = 0;
-  const baselinesDir = path4.join(DATA_PATH2, "baselines", flow.id);
+  const baselinesDir = path5.join(DATA_PATH2, "baselines", flow.id);
   fs4.mkdirSync(baselinesDir, { recursive: true });
   for (const step of steps) {
     if (step.screenshotPath && fs4.existsSync(step.screenshotPath)) {
-      const dest = path4.join(baselinesDir, `step-${step.stepNumber}.png`);
+      const dest = path5.join(baselinesDir, `step-${step.stepNumber}.png`);
       fs4.copyFileSync(step.screenshotPath, dest);
       db.setBaseline(flow.id, step.stepNumber, dest);
       count++;
@@ -10929,11 +11385,11 @@ async function runCodeScan(dir) {
   }
   info(`Scanning: ${import_chalk.default.cyan(dir)}`);
   let framework = "Generic";
-  if (fs4.existsSync(path4.join(dir, "next.config.js")) || fs4.existsSync(path4.join(dir, "next.config.ts"))) {
+  if (fs4.existsSync(path5.join(dir, "next.config.js")) || fs4.existsSync(path5.join(dir, "next.config.ts"))) {
     framework = "Next.js";
-  } else if (fs4.existsSync(path4.join(dir, "package.json"))) {
+  } else if (fs4.existsSync(path5.join(dir, "package.json"))) {
     try {
-      const pkg = JSON.parse(fs4.readFileSync(path4.join(dir, "package.json"), "utf8"));
+      const pkg = JSON.parse(fs4.readFileSync(path5.join(dir, "package.json"), "utf8"));
       if (pkg.dependencies?.express || pkg.devDependencies?.express) framework = "Express";
     } catch {
     }
@@ -10941,19 +11397,19 @@ async function runCodeScan(dir) {
   info(`Framework: ${import_chalk.default.cyan(framework)}`);
   const routes = [];
   if (framework === "Next.js") {
-    const appDir = path4.join(dir, "app");
-    const pagesDir = path4.join(dir, "pages");
+    const appDir = path5.join(dir, "app");
+    const pagesDir = path5.join(dir, "pages");
     const rootDir = fs4.existsSync(appDir) ? appDir : fs4.existsSync(pagesDir) ? pagesDir : null;
     if (rootDir) {
       const walkDir = (d, base) => {
         for (const entry of fs4.readdirSync(d, { withFileTypes: true })) {
-          const full = path4.join(d, entry.name);
+          const full = path5.join(d, entry.name);
           if (entry.isDirectory()) {
             walkDir(full, base);
             continue;
           }
           if (/^(page|route)\.(tsx?|jsx?)$/.test(entry.name)) {
-            const rel = path4.dirname(full).replace(base, "").replace(/\\/g, "/") || "/";
+            const rel = path5.dirname(full).replace(base, "").replace(/\\/g, "/") || "/";
             const route = rel || "/";
             if (!routes.includes(route)) routes.push(route);
           }
@@ -10965,7 +11421,7 @@ async function runCodeScan(dir) {
     const walkFiles = (d) => {
       const files = [];
       for (const entry of fs4.readdirSync(d, { withFileTypes: true })) {
-        const full = path4.join(d, entry.name);
+        const full = path5.join(d, entry.name);
         if (entry.isDirectory() && !["node_modules", ".git", "dist", "build"].includes(entry.name)) {
           files.push(...walkFiles(full));
         } else if (entry.isFile() && /\.(js|ts)$/.test(entry.name)) files.push(full);
@@ -10986,7 +11442,7 @@ async function runCodeScan(dir) {
     const walkFiles = (d) => {
       const files = [];
       for (const entry of fs4.readdirSync(d, { withFileTypes: true })) {
-        const full = path4.join(d, entry.name);
+        const full = path5.join(d, entry.name);
         if (entry.isDirectory() && !["node_modules", ".git", "dist", "build"].includes(entry.name)) {
           files.push(...walkFiles(full));
         } else if (entry.isFile() && /\.(js|ts|tsx|jsx)$/.test(entry.name)) files.push(full);
@@ -11042,8 +11498,8 @@ async function runCodeScan(dir) {
 }
 function getTemplatesDir() {
   const candidates = [
-    path4.join(__dirname, "templates"),
-    path4.join(process.cwd(), "templates")
+    path5.join(__dirname, "templates"),
+    path5.join(process.cwd(), "templates")
   ];
   for (const c of candidates) {
     if (fs4.existsSync(c)) return c;
@@ -11066,7 +11522,7 @@ async function runStoreList() {
   console.log(import_chalk.default.gray("  " + "\u2500".repeat(72)));
   for (const file of files) {
     try {
-      const t = JSON.parse(fs4.readFileSync(path4.join(dir, file), "utf8"));
+      const t = JSON.parse(fs4.readFileSync(path5.join(dir, file), "utf8"));
       const slug = file.replace(".flow.json", "");
       const tags = (t.tags || []).slice(0, 3).map((g) => import_chalk.default.cyan(g)).join(import_chalk.default.gray(", "));
       const vars = (t.variables || []).map((v) => import_chalk.default.yellow(`{{${v}}}`)).join(import_chalk.default.gray(", "));
@@ -11082,7 +11538,7 @@ async function runStoreList() {
 }
 async function runStoreInstall(slug) {
   const dir = getTemplatesDir();
-  const file = path4.join(dir, slug.endsWith(".flow.json") ? slug : slug + ".flow.json");
+  const file = path5.join(dir, slug.endsWith(".flow.json") ? slug : slug + ".flow.json");
   if (!fs4.existsSync(file)) {
     errorMsg(`Template not found: ${slug}`);
     info("Available templates: " + import_chalk.default.cyan("ghostrun store list"));
@@ -11133,9 +11589,9 @@ async function runInit(extraArgs = []) {
   printLogo();
   divider();
   console.log(import_chalk.default.bold("\n  GhostRun Setup Wizard\n"));
-  fs4.mkdirSync(path4.join(DATA_PATH2, "data"), { recursive: true });
-  fs4.mkdirSync(path4.join(DATA_PATH2, "screenshots"), { recursive: true });
-  fs4.mkdirSync(path4.join(DATA_PATH2, "sessions"), { recursive: true });
+  fs4.mkdirSync(path5.join(DATA_PATH2, "data"), { recursive: true });
+  fs4.mkdirSync(path5.join(DATA_PATH2, "screenshots"), { recursive: true });
+  fs4.mkdirSync(path5.join(DATA_PATH2, "sessions"), { recursive: true });
   success("Data directory ready: " + import_chalk.default.cyan(DATA_PATH2));
   ensureProjectWorkspace();
   success("Project workspace ready: " + import_chalk.default.cyan(PROJECT_GHOSTRUN_PATH));
@@ -11219,7 +11675,7 @@ async function runInit(extraArgs = []) {
     }
   }
   console.log();
-  const envFile = path4.join(process.cwd(), ".ghostrun.env");
+  const envFile = path5.join(process.cwd(), ".ghostrun.env");
   if (!fs4.existsSync(envFile)) {
     fs4.writeFileSync(envFile, [
       "# GhostRun variables \u2014 used as {{VARIABLE}} in flows",
@@ -11633,10 +12089,10 @@ When a flow fails, check if recent runs have the same issue. Suggest specific fi
   }
 }
 function detectHomeState() {
-  const globalReady = fs4.existsSync(path4.join(DATA_PATH2, "data", "ghostrun.db"));
+  const globalReady = fs4.existsSync(path5.join(DATA_PATH2, "data", "ghostrun.db"));
   const projectReady = fs4.existsSync(PROJECT_CONFIG_PATH);
   const flows = db.listFlows();
-  const profilesDir = path4.join(PROJECT_GHOSTRUN_PATH, "profiles");
+  const profilesDir = path5.join(PROJECT_GHOSTRUN_PATH, "profiles");
   const profileCount = fs4.existsSync(profilesDir) ? fs4.readdirSync(profilesDir).filter((f) => f.endsWith(".json")).length : 0;
   const openRepairs = listRepairProposals(50).filter((p) => p.status === "proposed").length;
   const recentRuns = db.listRuns(void 0, 10);
@@ -11697,8 +12153,8 @@ Flows, profiles, baselines, and CI artifacts live here \u2014 commit .ghostrun/ 
     if (!config.project?.name) {
       const name = await text({
         message: "Project name (for reports):",
-        placeholder: path4.basename(state.cwd),
-        defaultValue: path4.basename(state.cwd)
+        placeholder: path5.basename(state.cwd),
+        defaultValue: path5.basename(state.cwd)
       });
       if (!isCancel(name) && name) {
         config.project = { ...config.project, name: String(name), workspaceVersion: "1" };
@@ -11842,7 +12298,7 @@ async function runInteractive(initialState) {
     if (action === "last-failure" && homeState.lastFailedRun) {
       console.log();
       await runShowRun(homeState.lastFailedRun.id.slice(0, 8));
-      const evidenceReport = path4.join(getRunEvidenceDir(homeState.lastFailedRun.id), "report.html");
+      const evidenceReport = path5.join(getRunEvidenceDir(homeState.lastFailedRun.id), "report.html");
       if (fs4.existsSync(evidenceReport)) {
         log.info(`Full report: ${evidenceReport}`);
       }
@@ -12755,27 +13211,27 @@ function collectProjectScanFiles() {
   const names = [".ghostrun.env", ".env"];
   for (const root of roots) {
     for (const name of names) {
-      const p = path4.join(root, name);
+      const p = path5.join(root, name);
       if (fs4.existsSync(p) && fs4.statSync(p).isFile()) files.push(p);
     }
   }
   const walk = (dir) => {
     if (!fs4.existsSync(dir)) return;
     for (const entry of fs4.readdirSync(dir, { withFileTypes: true })) {
-      const full = path4.join(dir, entry.name);
+      const full = path5.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (["node_modules", ".git", "runs", "reports", "ai"].includes(entry.name)) continue;
         walk(full);
         continue;
       }
       if (!/\.(json|env|flow\.json|txt|yaml|yml)$/.test(entry.name)) continue;
-      if (full.includes(`${path4.sep}auth${path4.sep}storage-state${path4.sep}`)) continue;
-      if (full.includes(`${path4.sep}auth${path4.sep}secrets${path4.sep}`)) continue;
+      if (full.includes(`${path5.sep}auth${path5.sep}storage-state${path5.sep}`)) continue;
+      if (full.includes(`${path5.sep}auth${path5.sep}secrets${path5.sep}`)) continue;
       files.push(full);
     }
   };
-  walk(path4.join(PROJECT_GHOSTRUN_PATH, "profiles"));
-  walk(path4.join(PROJECT_GHOSTRUN_PATH, "flows"));
+  walk(path5.join(PROJECT_GHOSTRUN_PATH, "profiles"));
+  walk(path5.join(PROJECT_GHOSTRUN_PATH, "flows"));
   if (fs4.existsSync(PROJECT_CONFIG_PATH)) files.push(PROJECT_CONFIG_PATH);
   return [...new Set(files)];
 }
@@ -12787,7 +13243,7 @@ async function runSecurityAudit(exitOnFailure = true) {
   const warnings = [];
   const passes = [];
   ensureProjectWorkspace();
-  const gitignorePath = path4.join(PROJECT_GHOSTRUN_PATH, ".gitignore");
+  const gitignorePath = path5.join(PROJECT_GHOSTRUN_PATH, ".gitignore");
   if (fs4.existsSync(gitignorePath)) {
     const gi = fs4.readFileSync(gitignorePath, "utf8");
     if (gi.includes("auth/secrets/") && gi.includes("auth/storage-state/")) {
@@ -12798,7 +13254,7 @@ async function runSecurityAudit(exitOnFailure = true) {
   } else {
     findings.push("Missing .ghostrun/.gitignore");
   }
-  const rootGitignore = path4.join(process.cwd(), ".gitignore");
+  const rootGitignore = path5.join(process.cwd(), ".gitignore");
   if (fs4.existsSync(rootGitignore)) {
     const gi = fs4.readFileSync(rootGitignore, "utf8");
     if (/\.ghostrun\.env|\.env/.test(gi)) {
@@ -12808,7 +13264,7 @@ async function runSecurityAudit(exitOnFailure = true) {
     }
   }
   for (const filePath of collectProjectScanFiles()) {
-    const rel = path4.relative(process.cwd(), filePath) || filePath;
+    const rel = path5.relative(process.cwd(), filePath) || filePath;
     const content = fs4.readFileSync(filePath, "utf8");
     findings.push(...scanTextForSecrets(rel, content, rel));
   }
@@ -12922,10 +13378,10 @@ async function runAuthorBenchmark(extraArgs = []) {
   divider();
   const { spawnSync } = require("child_process");
   const realBin = fs4.realpathSync(process.argv[1]);
-  const pkgDir = path4.dirname(realBin);
-  let scriptPath = path4.join(pkgDir, "scripts", "author-benchmark.mjs");
+  const pkgDir = path5.dirname(realBin);
+  let scriptPath = path5.join(pkgDir, "scripts", "author-benchmark.mjs");
   if (!fs4.existsSync(scriptPath)) {
-    scriptPath = path4.join(process.cwd(), "scripts", "author-benchmark.mjs");
+    scriptPath = path5.join(process.cwd(), "scripts", "author-benchmark.mjs");
   }
   if (!fs4.existsSync(scriptPath)) {
     errorMsg("Author benchmark script not found.");
@@ -12967,7 +13423,7 @@ async function runDoctor() {
   const projectDbPath = paths.dbPath;
   const projectDbExists = fs4.existsSync(projectDbPath);
   check("Project database", projectDbExists || fs4.existsSync(PROJECT_CONFIG_PATH), projectDbExists ? projectDbPath : "run ghostrun init in project root");
-  const globalDbPath = path4.join(DATA_PATH2, "data", "ghostrun.db");
+  const globalDbPath = path5.join(DATA_PATH2, "data", "ghostrun.db");
   const globalDbExists = fs4.existsSync(globalDbPath);
   check("Global database (legacy)", globalDbExists, globalDbExists ? globalDbPath : "optional \u2014 project DB is primary", false);
   const wsExists = fs4.existsSync(PROJECT_CONFIG_PATH);
@@ -12989,8 +13445,8 @@ async function runDoctor() {
   if (requiredFailed) process.exitCode = 1;
 }
 async function writeJUnitReport(flowName, runId, steps, totalDurationMs, outputPath) {
-  const outPath = outputPath ? path4.resolve(outputPath) : path4.join(PROJECT_GHOSTRUN_PATH, "reports", `junit-${runId}.xml`);
-  fs4.mkdirSync(path4.dirname(outPath), { recursive: true });
+  const outPath = outputPath ? path5.resolve(outputPath) : path5.join(PROJECT_GHOSTRUN_PATH, "reports", `junit-${runId}.xml`);
+  fs4.mkdirSync(path5.dirname(outPath), { recursive: true });
   const failures = steps.filter((s) => s.status === "failed").length;
   const durationSec = (totalDurationMs / 1e3).toFixed(3);
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -13037,19 +13493,19 @@ async function runReportPublish(extraArgs = []) {
     process.exit(1);
   }
   const evidenceDir = getRunEvidenceDir(run.id);
-  if (!fs4.existsSync(path4.join(evidenceDir, "manifest.json"))) {
+  if (!fs4.existsSync(path5.join(evidenceDir, "manifest.json"))) {
     writeEvidenceBundle(run.id, { ci: process.argv.includes("--ci") });
   }
   fs4.mkdirSync(destDir, { recursive: true });
-  const htmlPath = path4.join(destDir, "ghostrun-report.html");
-  const junitPath = path4.join(destDir, "ghostrun-junit.xml");
-  const manifestPath = path4.join(destDir, "manifest.json");
-  const failurePath = path4.join(destDir, "failure.v1.json");
-  const screenshotsDir = path4.join(destDir, "screenshots");
-  const srcManifest = path4.join(evidenceDir, "manifest.json");
-  const srcReport = path4.join(evidenceDir, "report.html");
-  const srcFailure = path4.join(evidenceDir, "failure.v1.json");
-  const srcScreenshots = path4.join(evidenceDir, "screenshots");
+  const htmlPath = path5.join(destDir, "ghostrun-report.html");
+  const junitPath = path5.join(destDir, "ghostrun-junit.xml");
+  const manifestPath = path5.join(destDir, "manifest.json");
+  const failurePath = path5.join(destDir, "failure.v1.json");
+  const screenshotsDir = path5.join(destDir, "screenshots");
+  const srcManifest = path5.join(evidenceDir, "manifest.json");
+  const srcReport = path5.join(evidenceDir, "report.html");
+  const srcFailure = path5.join(evidenceDir, "failure.v1.json");
+  const srcScreenshots = path5.join(evidenceDir, "screenshots");
   if (fs4.existsSync(srcReport)) fs4.copyFileSync(srcReport, htmlPath);
   else await generateRunReport(run.id, htmlPath);
   const steps = db.listSteps(run.id);
@@ -13067,8 +13523,8 @@ async function runReportPublish(extraArgs = []) {
   const shotSourceDir = fs4.existsSync(srcScreenshots) ? srcScreenshots : db.getScreenshotsPath(run.id);
   if (fs4.existsSync(shotSourceDir)) {
     for (const file of fs4.readdirSync(shotSourceDir).filter((f) => f.endsWith(".png"))) {
-      const dest = path4.join(screenshotsDir, file);
-      fs4.copyFileSync(path4.join(shotSourceDir, file), dest);
+      const dest = path5.join(screenshotsDir, file);
+      fs4.copyFileSync(path5.join(shotSourceDir, file), dest);
       copiedScreenshots.push(dest);
     }
   }
@@ -13079,10 +13535,10 @@ async function runReportPublish(extraArgs = []) {
   manifest = {
     ...manifest,
     publishedAt: (/* @__PURE__ */ new Date()).toISOString(),
-    publishDir: path4.resolve(destDir),
-    htmlReport: path4.resolve(htmlPath),
-    junitReport: path4.resolve(junitPath),
-    screenshots: copiedScreenshots.map((p) => path4.resolve(p))
+    publishDir: path5.resolve(destDir),
+    htmlReport: path5.resolve(htmlPath),
+    junitReport: path5.resolve(junitPath),
+    screenshots: copiedScreenshots.map((p) => path5.resolve(p))
   };
   fs4.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
   if (fs4.existsSync(srcFailure)) {
@@ -13125,11 +13581,11 @@ async function runReportPublish(extraArgs = []) {
     return;
   }
   success("Reports published.");
-  info(`Directory: ${import_chalk.default.cyan(path4.resolve(destDir))}`);
+  info(`Directory: ${import_chalk.default.cyan(path5.resolve(destDir))}`);
   info(`HTML:      ${import_chalk.default.cyan(String(manifest.htmlReport))}`);
   info(`JUnit:     ${import_chalk.default.cyan(String(manifest.junitReport))}`);
-  info(`Manifest:  ${import_chalk.default.cyan(path4.resolve(manifestPath))}`);
-  if (fs4.existsSync(failurePath)) info(`Failure:   ${import_chalk.default.cyan(path4.resolve(failurePath))}`);
+  info(`Manifest:  ${import_chalk.default.cyan(path5.resolve(manifestPath))}`);
+  if (fs4.existsSync(failurePath)) info(`Failure:   ${import_chalk.default.cyan(path5.resolve(failurePath))}`);
   console.log();
 }
 async function runAuthor() {
@@ -13355,7 +13811,7 @@ async function runMigrateProjectScope() {
   divider();
   ensureProjectWorkspace();
   const paths = getProjectPaths();
-  const globalDbPath = path4.join(DATA_PATH2, "data", "ghostrun.db");
+  const globalDbPath = path5.join(DATA_PATH2, "data", "ghostrun.db");
   if (!fs4.existsSync(globalDbPath)) {
     warn("No global database at ~/.ghostrun/data/ghostrun.db \u2014 nothing to migrate.");
     return;
@@ -13474,7 +13930,7 @@ async function runServicesCommand(subArgs) {
     }
     case "up": {
       copyDevServicesTemplate();
-      const compose = path4.join(getProjectPaths().servicesPath, "dev.compose.yml");
+      const compose = path5.join(getProjectPaths().servicesPath, "dev.compose.yml");
       info(`Dev stack template: ${compose}`);
       info("Run: docker compose -f .ghostrun/services/dev.compose.yml up -d");
       break;
@@ -13486,7 +13942,7 @@ async function runServicesCommand(subArgs) {
         process.exit(1);
       }
       const paths = getProjectPaths();
-      const fixtures = (pg.fixtures || []).map((f) => path4.isAbsolute(f) ? f : path4.join(paths.fixturesSql, f));
+      const fixtures = (pg.fixtures || []).map((f) => path5.isAbsolute(f) ? f : path5.join(paths.fixturesSql, f));
       await runSqlFixtures(fixtures, pg.connectionSecret);
       success(`Applied ${fixtures.length} SQL fixture(s)`);
       break;
@@ -13500,7 +13956,10 @@ var CliUsageError = class extends Error {
 };
 function validateRunFlags(command, argv) {
   if (command !== "run" && command !== "suite:run") return;
-  const bool = /* @__PURE__ */ new Set(["--ci", "--ai", "--no-ai", "--visible", "--video", "--trace", "--baseline", "--no-screenshots", "--help", "-h", ...command === "suite:run" ? ["--parallel"] : []]);
+  if (argv.includes("--dry-run") && (command !== "run" || argv.includes("--ci"))) {
+    throw new CliUsageError("--dry-run is a planning-only run and cannot be combined with CI or suite execution");
+  }
+  const bool = /* @__PURE__ */ new Set(["--dry-run", "--ci", "--ai", "--no-ai", "--visible", "--video", "--trace", "--baseline", "--no-screenshots", "--help", "-h", ...command === "suite:run" ? ["--parallel", "--login-once"] : []]);
   const values = /* @__PURE__ */ new Set(["--var", "--profile", "--account", "--output", "--reporter", "--baseline-threshold", ...command === "run" ? ["--report"] : []]);
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -13527,7 +13986,7 @@ async function main() {
   }
   if (cmd === "--version" || cmd === "-v") {
     const realBin = fs4.realpathSync(process.argv[1]);
-    const pkgPath = path4.join(path4.dirname(realBin), "package.json");
+    const pkgPath = path5.join(path5.dirname(realBin), "package.json");
     const pkg = JSON.parse(fs4.readFileSync(pkgPath, "utf8"));
     console.log(pkg.version);
     process.exit(0);
@@ -13559,6 +14018,7 @@ async function main() {
     console.log(`  ${C("run <id> --output json")}${G("JSON output with extracted data")}`);
     console.log(`  ${C("run <id> --report html")}${G("Run flow + save HTML report")}`);
     console.log(`  ${C("run <id> --reporter junit")}${G("Save JUnit XML report after run")}`);
+    console.log(`  ${C("run <id> --dry-run")}${G("Plan only; skip all steps without a QA verdict")}`);
     console.log(`  ${C("run <id> --no-screenshots")}${G("Disable persisted step screenshots")}`);
     console.log(`  ${C("run <id> --video")}${G("Record video of the run")}`);
     console.log(`  ${C("run <id> --trace")}${G("Record Playwright trace for inspection")}`);
@@ -13614,7 +14074,9 @@ async function main() {
     console.log();
     H("Test Suites");
     console.log(`  ${C("suite:create <name>")}${G("Create a test suite")}`);
-    console.log(`  ${C("suite:add <suite> <flow>")}${G("Add a flow to a suite")}`);
+    console.log(`  ${C("suite:add <suite> <flow> [--profile name]")}${G("Add a flow to a suite")}`);
+    console.log(`  ${C("suite:export <suite> <file>")}${G("Export portable suite membership")}`);
+    console.log(`  ${C("suite:import <file> [--as-new name]")}${G("Import portable suite membership")}`);
     console.log(`  ${C("suite:list")}${G("List all suites")}`);
     console.log(`  ${C("suite:show <suite>")}${G("Show flows in a suite")}`);
     console.log(`  ${C("suite:run <suite> [--var k=v] [--parallel]")}${G("Run all flows in a suite")}`);
@@ -14143,7 +14605,16 @@ async function main() {
         errorMsg("Usage: suite:add <suite> <flow>");
         process.exit(1);
       }
-      await runSuiteAdd(args[1], args[2]);
+      if (args.length !== 3 && (args.length !== 5 || args[3] !== "--profile")) throw new CliUsageError("Usage: suite:add <suite> <flow> [--profile <name>]");
+      await runSuiteAdd(args[1], args[2], args[4]);
+      break;
+    case "suite:export":
+      if (args.length !== 3) throw new CliUsageError("Usage: suite:export <suite> <file>");
+      await runSuiteExport(args[1], args[2]);
+      break;
+    case "suite:import":
+      if (args.length !== 2 && (args.length !== 4 || args[2] !== "--as-new")) throw new CliUsageError("Usage: suite:import <file> [--as-new <name>]");
+      await runSuiteImport(args[1], args[3]);
       break;
     case "suite:list":
       await runSuiteList();

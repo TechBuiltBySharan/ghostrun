@@ -80,8 +80,21 @@ function fixture(){return createServer((q,s)=>{
   s.setHeader('Content-Type','text/html');
   s.end('<!doctype html><title>Contacts release fixture</title><link rel="stylesheet" href="/fixture.css"><button id="run">Run Pipeline</button><button id="export">Export CSV</button><span id="status"></span><button id="late" '+(route==='/late'?'hidden':'')+'>Late</button><input id="field" type="password"><script src="/fixture.js"></script>');
 })}
+function verifyOnboardingDocs(read,version){
+ const docs=['README.md','MCP-SETUP.md','AGENTS.md'];
+ for(const file of docs){
+  const content=read(file);
+  const pins=[...content.matchAll(/\bghostrun-cli@(\d+\.\d+\.\d+(?:-[\w.-]+)?)/g)].map(m=>m[1]);
+  assert(pins.length>0,file+' must contain an exact GhostRun install pin');
+  for(const pin of pins) assert.equal(pin,version,file+' contains a stale install pin');
+  assert(content.includes('ghostrun --version'),file+' must instruct the reader to verify the installed version');
+ }
+ assert.equal(read('README.md').match(/Must report (\S+)/)?.[1],version,'README expected CLI version differs from package.json');
+ assert.equal(read('MCP-SETUP.md').match(/should report ([\w.-]+)\./)?.[1],version,'MCP guide expected CLI version differs from package.json');
+ assert.equal(read('AGENTS.md').match(/\*\*Version:\*\* (\S+)/)?.[1],version,'Agent guide version differs from package.json');
+}
 async function main(){
- await check('SETUP','Pack and install exact built CLI, pinned Chromium',async()=>{
+ await check('SETUP','Pack and install exact built CLI, pinned Chromium and matching onboarding docs',async()=>{
   ensureCode(await cmd('npm',['run','build'],{cwd:root,env:process.env,timeout:180_000}),0);
   ensureCode(await cmd('npm',['run','publish:check'],{cwd:root,env:process.env,timeout:120_000}),0);
   const pack=JSON.parse(ensureCode(await cmd('npm',['pack','--json','--pack-destination',evidence],{cwd:root,env:process.env,timeout:120_000}),0).stdout);
@@ -95,6 +108,7 @@ async function main(){
   ensureCode(await cmd('npm',['install','--engine-strict','--save-exact',path.join(evidence,pack[0].filename)],{cwd:consumer,env:{...process.env,PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:'1'},timeout:180_000}),0);
   installed=path.join(consumer,'node_modules','ghostrun-cli');cli=path.join(installed,'ghostrun.js');req=createRequire(path.join(installed,'package.json'));
   assert.equal(JSON.parse(fs.readFileSync(path.join(installed,'package.json'),'utf8')).version,pkg.version);
+  verifyOnboardingDocs(file=>fs.readFileSync(path.join(installed,file),'utf8'),pkg.version);
   const pw=JSON.parse(fs.readFileSync(req.resolve('playwright/package.json'),'utf8')).version;
   assert.equal(pw,sourceLock.packages['node_modules/playwright'].version,'Installed Playwright differs from pinned build');
   process.env.PLAYWRIGHT_BROWSERS_PATH=env.PLAYWRIGHT_BROWSERS_PATH;
@@ -270,6 +284,29 @@ async function main(){
   }
  });
  await mysqlGate();
+ // Preserve the old gate in full, including its real TLS fixture.
+ const context={check,assert,config,profile,flow,run,verdict,listen,close,ensureCode,secrets,noSecrets,project,gr,req,work,defaultFlags,walk,env,cli,cmd};
+ for(const [module,entry] of [
+  ['./qa23-auth.mjs','qa23Auth'], ['./qa23-api.mjs','qa23Api'],
+  ['./qa23-suites.mjs','qa23Suites'], ['./qa23-ui.mjs','qa23Ui'],
+  ['./qa23-mailbox.mjs','qa23Mailbox'],
+ ]){
+  config(false);
+  // Load within the reporting guard so an incomplete fixture module cannot
+  // prevent the Markdown/JUnit artifacts from documenting a blocked release.
+  try{
+   const gate=(await import(module))[entry];
+   assert.equal(typeof gate,'function','Missing gate export: '+entry);
+   await gate(context);
+  }catch(e){logCheck('G23-HARNESS','Alpha.23 fixture '+entry+' completed',false,Date.now(),e)}
+ }
+ await check('G23-21','Every original alpha.22 release gate check passed exactly once',async()=>{
+  for(const id of baseExpected){
+   const matches=results.filter(r=>r.id===id);
+   assert.equal(matches.length,1,'Missing or duplicate alpha.22 check: '+id);
+   assert(matches[0].ok,'Alpha.22 regression: '+id);
+  }
+ });
 }
 async function mysqlGate(){
  await check('G1','Loopback fixture read-only query passes',async()=>{
@@ -334,8 +371,9 @@ async function mysqlGate(){
  });
 }
 function escapeXml(s){return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&apos;")}
+const baseExpected=['SETUP',...Array.from({length:5},(_,i)=>'A'+(i+1)),...Array.from({length:6},(_,i)=>'B'+(i+1)),...Array.from({length:6},(_,i)=>'C'+(i+1)),...Array.from({length:3},(_,i)=>'D'+(i+1)),...Array.from({length:4},(_,i)=>'E'+(i+1)),...Array.from({length:4},(_,i)=>'F'+(i+1)),...Array.from({length:14},(_,i)=>'G'+(i+1))];
 function writeReports(){
- const expected=['SETUP',...Array.from({length:5},(_,i)=>'A'+(i+1)),...Array.from({length:6},(_,i)=>'B'+(i+1)),...Array.from({length:6},(_,i)=>'C'+(i+1)),...Array.from({length:3},(_,i)=>'D'+(i+1)),...Array.from({length:4},(_,i)=>'E'+(i+1)),...Array.from({length:4},(_,i)=>'F'+(i+1)),...Array.from({length:14},(_,i)=>'G'+(i+1))];
+ const expected=[...baseExpected,...Array.from({length:21},(_,i)=>'G23-'+String(i+1).padStart(2,'0'))];
  for(const id of expected)if(results.filter(r=>r.id===id).length!==1)results.push({id,title:'Required check missing or duplicated',ok:false,ms:0,error:'Release gate incomplete'});
  const total=results.length,fail=results.filter(r=>!r.ok).length;
  const report=['# GhostRun release gate', '', 'Version: '+pkg.version+' | Node '+process.version,'', 'Passed: '+(total-fail)+' / '+total, '', '| ID | Result | Check | Duration |', '|---|---|---|---|',...results.map(r=>'| '+r.id+' | '+(r.ok?'PASS':'FAIL')+' | '+r.title.replaceAll('|','\\|')+' | '+r.ms+' ms |'),'',...results.filter(r=>!r.ok).flatMap(r=>['## '+r.id+' failure','',r.error,''])].join('\n');

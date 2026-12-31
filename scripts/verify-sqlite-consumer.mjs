@@ -160,7 +160,7 @@ try {
   assert.equal(freshSnapshot.tables.suites.length,3);
   assert.equal(freshSnapshot.tables.suite_flows.length,2);
   assert.equal(freshSnapshot.tables.runs.length,3);
-  assert.equal(freshSnapshot.userVersion,9);
+  assert.equal(freshSnapshot.userVersion,10);
   for (const result of [pass,fail,repeat]) for (const item of result.runIds) {
     assert(freshSnapshot.tables.runs.some(x=>x.id===item.runId),'Persisted run lost');
     assert(freshSnapshot.tables.steps.some(x=>x.run_id===item.runId),'Persisted steps lost');
@@ -176,14 +176,16 @@ try {
     assert.equal(before.userVersion,8);
     const newRun = await suite('new-pass',old,current,'pass',true,1);
     const after = dbSnapshot(old);
-    assert.equal(after.userVersion,9);
+    assert.equal(after.userVersion,10);
     assert(after.schema.some(row => row.name === 'flow_import_history'), 'Additive import-history migration missing');
-    assert.deepEqual(after.schema.filter(row => row.name !== 'flow_import_history'),before.schema);
+    assert.deepEqual(after.schema.filter(row => !['flow_import_history','suite_flows'].includes(row.name)),before.schema.filter(row => row.name !== 'suite_flows'));
+    assert(after.schema.find(row => row.name === 'suite_flows').sql.includes('profile_name TEXT'));
     // Existing startup disk sync updates flow.updated_at even when the graph
     // is unchanged; preserve every substantive field/ID and all other rows.
     const flowContents = rows => rows.map(({ updated_at, ...rest }) => rest);
     assert.deepEqual(flowContents(after.tables.flows),flowContents(before.tables.flows));
-    for (const t of ['suites','suite_flows']) assert.deepEqual(after.tables[t],before.tables[t]);
+    assert.deepEqual(after.tables.suites,before.tables.suites);
+    assert.deepEqual(after.tables.suite_flows,before.tables.suite_flows.map(row => ({...row,profile_name:null})));
     for (const t of ['runs','steps','api_responses']) for (const r of before.tables[t]) {
       assert.deepEqual(after.tables[t].find(x=>x.id===r.id),r,'Old record changed: '+t);
     }

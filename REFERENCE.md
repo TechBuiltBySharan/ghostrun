@@ -58,10 +58,12 @@ Complete reference for the `ghostrun` command-line tool.
 | Command | Syntax | Description | Example |
 |---------|--------|-------------|---------|
 | `suite:create` | `ghostrun suite:create <name>` | Create a new test suite | `ghostrun suite:create smoke` |
-| `suite:add` | `ghostrun suite:add <suite> <flow>` | Add a flow to a suite | `ghostrun suite:add smoke login-flow` |
+| `suite:add` | `ghostrun suite:add <suite> <flow> [--profile <name>]` | Add a flow with optional entry-specific profile | `ghostrun suite:add smoke login-flow --profile staging` |
 | `suite:list` | `ghostrun suite:list` | List all suites | `ghostrun suite:list` |
 | `suite:show` | `ghostrun suite:show <suite>` | Show all flows in a suite | `ghostrun suite:show smoke` |
-| `suite:run` | `ghostrun suite:run <suite> [--var k=v] [--parallel]` | Run all flows in a suite | `ghostrun suite:run smoke --parallel` |
+| `suite:run` | `ghostrun suite:run <suite> [--var k=v] [--parallel] [--login-once]` | Run all flows in a suite; opt in to session reuse | `ghostrun suite:run smoke --ci --no-ai --login-once` |
+| `suite:export` | `ghostrun suite:export <suite> <file>` | Export portable suite membership | `ghostrun suite:export smoke smoke.suite.json` |
+| `suite:import` | `ghostrun suite:import <file> [--as-new <name>]` | Import portable suite membership | `ghostrun suite:import smoke.suite.json --as-new review` |
 
 ### Visual Baselines
 
@@ -157,6 +159,8 @@ Flags are passed after the command and flow ID/name.
 | `--no-ai` | `run`, `suite:run` | Disable model calls, overriding opt-in (deterministic default) | `ghostrun suite:run smoke --ci --no-ai` |
 | `--ai` | `run`, `suite:run` | Explicitly opt in to model failure summaries/repair suggestions, still subject to CI policy; never auto-apply repairs | `ghostrun run login-flow --ai` |
 | `--no-screenshots` | `run`, `suite:run` | Do not persist step screenshots; verdicts are independent of visual evidence | `ghostrun run login-flow --no-screenshots` |
+| `--dry-run` | `run` | Plan only; skip executable steps, no test verdict, cannot be combined with CI | `ghostrun run launch --dry-run --output json` |
+| `--login-once` | `suite:run` | Explicit opt-in to reuse authenticated state within a suite | `ghostrun suite:run smoke --ci --no-ai --login-once` |
 | `--visible` | `run` | Run the browser in visible (non-headless) mode for debugging | `ghostrun run login-flow --visible` |
 | `--output json` | `run`, `monitor`, `scrape` | Output results as JSON (suppresses human-readable output) | `ghostrun run login-flow --output json` |
 | `--reporter junit` | `run`, `suite:run` | Write a JUnit XML report to `.ghostrun/reports/junit-<run-id>.xml` after the run | `ghostrun run login-flow --reporter junit` |
@@ -460,7 +464,7 @@ The example below shows supported action types. The `eval` action is disabled un
 | `assert:not-text` | `value` | — | Asserts page body does NOT contain `value` |
 | `assert:url` | `value` | — | Asserts current URL contains `value` |
 | `assert:element` | `selector` | — | Asserts element exists in DOM |
-| `assert:visible` | `selector` | — | Asserts element is visible (retries 3x for SPAs) |
+| `assert:visible` | `selector` | `timeoutMs` | Polls within the step timeout until the element becomes visible, including transient messages |
 | `assert:hidden` | `selector` | — | Asserts element is hidden |
 | `assert:title` | `value` | — | Asserts page title contains `value` (case-insensitive) |
 | `assert:value` | `selector`, `value` | — | Asserts input value contains `value` |
@@ -471,11 +475,13 @@ The example below shows supported action types. The `eval` action is disabled un
 | `cookie:clear` | — | — | Clears all cookies |
 | `storage:set` | `value` | — | `value` = `"key=value"`, sets `localStorage` |
 | `eval` | `value` (script body) | `timeoutMs` (default 10000, 1–30000) | Executes JavaScript and awaits a returned Promise; requires trusted project opt-in |
-| `capture:download` | `selector` | `timeoutMs` (default 10000, 1–30000) | Clicks the export control, waits for the download or CSV Blob, stores payload in memory for this run (4 MiB limit) |
-| `assert:csv` | `headers` (string array), `rows` (array of string arrays) | — | Checks exact ordered headers, row count, column counts and field values; mismatch shows row/column/character index only |
+| `capture:download` | `selector` | `timeoutMs` (default 10000, 1–30000) | Clicks the export control, waits for the download or Blob, stores payload in memory for this run (4 MiB limit) |
+| `assert:csv` | `headers` (string array), `rows` (array of string arrays) | — | Checks CSV exact ordered headers, row count, column counts and values; rejects XLSX, and mismatches show row/column/character index only |
+| `assert:xlsx` | `headers`, `rows` | `sheet` | Compare worksheet headers/rows from captured XLSX; failures identify only row/column, not cell values |
+| `mailbox:otp` | `to`, `subject`, `pattern`, `variable` | `timeoutMs` | Retrieve OTP from configured test inbox into a masked in-memory variable |
 | `iframe:enter` | `selector` | — | Switches action context into an iframe |
 | `iframe:exit` | — | — | Returns to main frame context |
-| `http:request` | `method`, `url` | `headers`, `body`, `auth` | Makes an HTTP request outside the browser |
+| `http:request` | `method`, `url` | `headers`, `body`, `auth`, `redirect` | Makes an HTTP request outside the browser; redirect defaults to `follow`, use `manual` to observe 3xx |
 | `assert:response` | `assert`, `expected` | — | Asserts on last HTTP response; `assert` = `"status"` \| `"status:range"` \| `"body:contains"` \| `"body:equals"` \| `"json:path"` \| `"json:exists"` \| `"header"` \| `"time"` |
 | `assert:status` | `expected` (int) | — | Shorthand for status assertion; `assert` defaults to `"status"` when omitted |
 | `assert:body` | `assert` (`"json:path"` or `"json:exists"`), `path` | `expected` (required for `json:path`, unused for `json:exists`) | JSONPath assertion on response body — dispatch is driven by `assert`, not the action name, so it must be set explicitly |
@@ -685,6 +691,130 @@ See `templates/ghostrun-profile-staging-minimal.json` (creds only), `templates/g
 ## MCP suite compatibility (alpha.20)
 
 Use `list_suites` to discover named suites and `run_suite` to run one. Pass `{"suiteName":"smoke","profile":"staging"}` or the equivalent alias `{"suite":"smoke","profile":"staging"}`. The suite runner uses CI/no-AI mode and returns the actual run result, not merely the success of the RPC. `get_status` reports the installed GhostRun package and native SQLite versions; compare them to the CLI/runtime requirements when diagnosing native installation problems.
+
+## Alpha.23 staging QA
+
+These optional features target authorized local/staging automation. Keep existing profile defaults unless explicitly changing them. Do not put OTPs, credentials or production data in exported flow/suite files.
+
+### Login flows and authenticated readiness
+
+A flow matching `auth.loginFlow` is itself the login flow, so it must render the sign-in form rather than first auto-logging in. To synchronize guarded routes after a login action, set an exact trusted URL, the final submit selector, and a bounded timeout in the profile:
+
+```json
+{
+  "auth": {
+    "strategy": "otp-bypass",
+    "loginFlow": "staging-login",
+    "usernameSecret": "STAGING_TEST_USER",
+    "otpSecret": "STAGING_TEST_OTP",
+    "readyAfterSelector": "#verify",
+    "readyUrl": "https://staging.example.com/dashboard",
+    "readyTimeoutMs": 5000
+  }
+}
+```
+
+Use only authorized staging test codes, never bypass production auth. The readiness condition must identify the authenticated route, not a login URL. Ordinary profiles without readiness settings retain existing behavior. A suite can opt into `--login-once` to cache authenticated state in memory per profile/account and give each flow a fresh browser context initialized with that state; no session state should be written into evidence. This does not undo application/database mutations, and a logout or expired session may invalidate subsequent tests.
+
+### API status and redirects
+
+```json
+[
+  { "action": "http:request", "method": "GET", "url": "https://staging.example.com/dashboard", "redirect": "manual" },
+  { "action": "assert:response", "assert": "status", "expected": 302 },
+  { "action": "assert:response", "assert": "header", "header": "location", "expected": "/login?unauthenticated=1" }
+]
+```
+
+Default HTTP behavior remains redirect following. With manual redirects the response status and Location can be asserted without fetching the redirected page. To assert the inclusive range 401–403, use:
+
+```json
+{ "action": "assert:response", "assert": "status:range", "expected": "401-403" }
+```
+
+Legacy numeric `min` and `max` remain supported. A 200 must fail this range.
+
+### XLSX and short visibility checks
+
+```json
+[
+  { "action": "capture:download", "selector": "#export" },
+  { "action": "assert:xlsx", "sheet": "Sheet1", "headers": ["Name", "Count"], "rows": [["Alex", 2]] },
+  { "action": "assert:visible", "selector": "#scan-result", "timeoutMs": 3000 }
+]
+```
+
+Supply expected cells as literal primitive values. Omission of `sheet` selects the first worksheet. Use `assert:csv` only for CSV; an XLSX download should fail with a format error rather than a misleading column count. A wrong XLSX cell is reported by row/column index, not cell contents. `assert:visible` waits within its stated timeout and passes when the target becomes visible, including a short-lived message; trigger that message immediately before the assertion. It is not a persistent observation across separate unrelated steps.
+
+### Teardown
+
+Mark authored cleanup action nodes with `"phase": "teardown"`. Place them after the normal action nodes; e.g. a fixture release action:
+
+```json
+{ "id": "release-fixture", "type": "action", "action": "click", "selector": "#release-fixture", "phase": "teardown" }
+```
+
+Teardown runs in the same execution context even if the normal sequence fails. Remaining normal steps are skipped after a failure, but cleanup is still attempted. A failed main step or failed cleanup leaves the run failed; do not depend on teardown after a killed worker or lost connection. Only include explicitly authorized cleanup for test-owned resources; design it to be idempotent.
+
+### Suite portability and mixed profiles
+
+```bash
+ghostrun suite:create cross-app
+ghostrun suite:add cross-app first-flow --profile app-a
+ghostrun suite:add cross-app second-flow --profile app-b
+ghostrun suite:run cross-app --ci --no-ai --reporter junit
+ghostrun suite:export cross-app cross-app.suite.json
+ghostrun suite:import cross-app.suite.json --as-new cross-app-review
+```
+
+Suite entries may name a profile; this overrides the suite-level profile only for that entry. Exported version-1 JSON uses flow names and optional profile names rather than local IDs. Import the corresponding flow definitions and profiles on the receiving machine first; suites are membership manifests, not credential or session backups. Review exported JSON before sharing.
+
+### Screenshot masking and dry-run
+
+Merge a list of selectors into the trusted project configuration, while preserving all existing policies:
+
+```json
+{ "policies": { "screenshotMaskSelectors": ["#device-pin", "[data-private]"] } }
+```
+
+This explicitly masks matching regions in stored screenshots in addition to existing automatic sensitive-field redaction. Use precise, stable selectors and validate the masked evidence on synthetic data. Opaque diagnostics such as traces/video cannot safely be masked and are suppressed for this policy. Invalid or unmaskable selectors fail closed rather than capture unredacted screenshots.
+
+```bash
+ghostrun run registration --dry-run --output json
+```
+
+A dry-run is a non-executing plan. It skips every executable step, including submit/save clicks, and lists them in `skippedSteps`; the output includes `dryRun: true` and `passed: null`. It does not log in, contact the target, mutate records or claim a PASS. Do not combine with `--ci`.
+
+### Pluggable test inbox OTP
+
+Configure a trusted test inbox in the selected profile, not a personal/production mail account:
+
+```json
+{
+  "services": {
+    "mailbox": {
+      "provider": "test-inbox",
+      "apiUrl": "http://127.0.0.1:8025/inbox",
+      "tokenSecret": "STAGING_TEST_INBOX_TOKEN"
+    }
+  }
+}
+```
+
+The inbox adapter supplies JSON `{"messages":[{"to":"fixture@example.test","subject":"Sign-up","text":"Your code is 123456","receivedAt":1700000000000}]}` with a current timestamp at delivery. The action polls for fresh matching recipient/subject, extracts the first regex capture, and injects the code into a run-local variable.
+
+```json
+{
+  "action": "mailbox:otp",
+  "to": "fixture@example.test",
+  "subject": "Sign-up",
+  "pattern": "Your code is (\\d{6})",
+  "variable": "OTP_CODE",
+  "timeoutMs": 3000
+}
+```
+
+Use `{{OTP_CODE}}` in the following trusted step. The mailbox token is resolved from the named environment secret; never put it in the profile or URL. The code must not appear in evidence or reports. Use a dedicated isolated inbox, scoped token, short timeout and unique test recipient/subject to avoid selecting someone else's email. IMAP is not required for this adapter.
 
 ## JUnit XML Output Format
 

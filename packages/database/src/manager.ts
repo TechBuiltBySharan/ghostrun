@@ -461,6 +461,8 @@ export class DatabaseManager {
       replaced_at TEXT NOT NULL,
       FOREIGN KEY (flow_id) REFERENCES flows(id) ON DELETE CASCADE
     )`,
+    // v10: optional per-entry suite profile (existing entries retain suite default).
+    "ALTER TABLE suite_flows ADD COLUMN profile_name TEXT",
     // --- add new migrations below this line ---
   ];
 
@@ -518,17 +520,24 @@ export class DatabaseManager {
   listSuites() {
     return (this.db.prepare('SELECT * FROM suites ORDER BY created_at DESC').all() as Record<string, unknown>[]).map(r => ({ id: r.id as string, name: r.name as string, description: r.description as string | null, createdAt: new Date(r.created_at as string) }));
   }
+  importSuite(data: { name: string; description?: string }, entries: Array<{flowId: string; profileName?: string}>) {
+    return this.db.transaction(() => {
+      const suite = this.createSuite(data);
+      for (const entry of entries) this.addFlowToSuite(suite.id, entry.flowId, entry.profileName);
+      return suite;
+    })();
+  }
   deleteSuite(id: string) { return this.db.prepare('DELETE FROM suites WHERE id = ?').run(id).changes > 0; }
-  addFlowToSuite(suiteId: string, flowId: string) {
+  addFlowToSuite(suiteId: string, flowId: string, profileName?: string | null) {
     const count = (this.db.prepare('SELECT COUNT(*) as c FROM suite_flows WHERE suite_id = ?').get(suiteId) as { c: number }).c;
     const id = uuidv4();
-    this.db.prepare(`INSERT INTO suite_flows (id, suite_id, flow_id, order_index) VALUES (?, ?, ?, ?)`).run(id, suiteId, flowId, count);
+    this.db.prepare(`INSERT INTO suite_flows (id, suite_id, flow_id, order_index, profile_name) VALUES (?, ?, ?, ?, ?)`).run(id, suiteId, flowId, count, profileName ?? null);
   }
   removeFlowFromSuite(suiteId: string, flowId: string) {
     this.db.prepare('DELETE FROM suite_flows WHERE suite_id = ? AND flow_id = ?').run(suiteId, flowId);
   }
   getSuiteFlows(suiteId: string) {
-    return (this.db.prepare('SELECT sf.*, f.name as flow_name FROM suite_flows sf JOIN flows f ON sf.flow_id = f.id WHERE sf.suite_id = ? ORDER BY sf.order_index').all(suiteId) as Record<string, unknown>[]).map(r => ({ id: r.id as string, suiteId: r.suite_id as string, flowId: r.flow_id as string, flowName: r.flow_name as string, orderIndex: r.order_index as number }));
+    return (this.db.prepare('SELECT sf.*, f.name as flow_name FROM suite_flows sf JOIN flows f ON sf.flow_id = f.id WHERE sf.suite_id = ? ORDER BY sf.order_index').all(suiteId) as Record<string, unknown>[]).map(r => ({ id: r.id as string, suiteId: r.suite_id as string, flowId: r.flow_id as string, flowName: r.flow_name as string, orderIndex: r.order_index as number, profileName: r.profile_name as string | null }));
   }
 
   // ---- Baselines ----

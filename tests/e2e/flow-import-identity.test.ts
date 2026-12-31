@@ -89,7 +89,7 @@ describe('actual CLI import identity', () => {
 
     expect(await run(['flow:import', original.path])).toContain('Imported');
     const initial = snapshot();
-    expect(initial.schemaVersion).toBe(9);
+    expect(initial.schemaVersion).toBe(10);
     expect(initial.flows).toHaveLength(1);
     const id = initial.flows[0].id;
     const oldFiles = files();
