@@ -80,8 +80,21 @@ function fixture(){return createServer((q,s)=>{
   s.setHeader('Content-Type','text/html');
   s.end('<!doctype html><title>Contacts release fixture</title><link rel="stylesheet" href="/fixture.css"><button id="run">Run Pipeline</button><button id="export">Export CSV</button><span id="status"></span><button id="late" '+(route==='/late'?'hidden':'')+'>Late</button><input id="field" type="password"><script src="/fixture.js"></script>');
 })}
+function verifyOnboardingDocs(read,version){
+ const docs=['README.md','MCP-SETUP.md','AGENTS.md'];
+ for(const file of docs){
+  const content=read(file);
+  const pins=[...content.matchAll(/\bghostrun-cli@(\d+\.\d+\.\d+(?:-[\w.-]+)?)/g)].map(m=>m[1]);
+  assert(pins.length>0,file+' must contain an exact GhostRun install pin');
+  for(const pin of pins) assert.equal(pin,version,file+' contains a stale install pin');
+  assert(content.includes('ghostrun --version'),file+' must instruct the reader to verify the installed version');
+ }
+ assert.equal(read('README.md').match(/Must report (\S+)/)?.[1],version,'README expected CLI version differs from package.json');
+ assert.equal(read('MCP-SETUP.md').match(/should report ([\w.-]+)\./)?.[1],version,'MCP guide expected CLI version differs from package.json');
+ assert.equal(read('AGENTS.md').match(/\*\*Version:\*\* (\S+)/)?.[1],version,'Agent guide version differs from package.json');
+}
 async function main(){
- await check('SETUP','Pack and install exact built CLI, pinned Chromium',async()=>{
+ await check('SETUP','Pack and install exact built CLI, pinned Chromium and matching onboarding docs',async()=>{
   ensureCode(await cmd('npm',['run','build'],{cwd:root,env:process.env,timeout:180_000}),0);
   ensureCode(await cmd('npm',['run','publish:check'],{cwd:root,env:process.env,timeout:120_000}),0);
   const pack=JSON.parse(ensureCode(await cmd('npm',['pack','--json','--pack-destination',evidence],{cwd:root,env:process.env,timeout:120_000}),0).stdout);
@@ -95,6 +108,7 @@ async function main(){
   ensureCode(await cmd('npm',['install','--engine-strict','--save-exact',path.join(evidence,pack[0].filename)],{cwd:consumer,env:{...process.env,PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:'1'},timeout:180_000}),0);
   installed=path.join(consumer,'node_modules','ghostrun-cli');cli=path.join(installed,'ghostrun.js');req=createRequire(path.join(installed,'package.json'));
   assert.equal(JSON.parse(fs.readFileSync(path.join(installed,'package.json'),'utf8')).version,pkg.version);
+  verifyOnboardingDocs(file=>fs.readFileSync(path.join(installed,file),'utf8'),pkg.version);
   const pw=JSON.parse(fs.readFileSync(req.resolve('playwright/package.json'),'utf8')).version;
   assert.equal(pw,sourceLock.packages['node_modules/playwright'].version,'Installed Playwright differs from pinned build');
   process.env.PLAYWRIGHT_BROWSERS_PATH=env.PLAYWRIGHT_BROWSERS_PATH;
